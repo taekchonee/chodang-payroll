@@ -261,7 +261,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }
         })
         // 솥 수 맞추기: 맞춤 전에는 그림이 ± 값 미리보기
-        val server = if (started) Math.round(o.optDouble("potsNow", 0.0) * 2) / 2.0 else 2.0
+        val server = if (started) Math.round(o.optDouble("potsNow", 0.0) * 10) / 10.0 else 2.0
         var want = riceEdit ?: server
         val pv = vessels(emptyList())
         val value = text("", 22f, bold = true).apply { gravity = Gravity.CENTER }
@@ -275,13 +275,14 @@ class MainActivity : Activity() {
         }
         fun upd() {
             val editing = !started || riceEdit != null
+            val tenths = Math.round(want * 10).toInt()
+            val full = tenths / 10; val rem = tenths % 10
             if (editing) {
-                val full = want.toInt(); val half = want - full > 0.01
-                pv.items = ((if (half) listOf(VesselView.Item("pot", 50, "반 솥", false, "rice")) else emptyList()) +
+                pv.items = ((if (rem > 0) listOf(VesselView.Item("pot", rem * 10, "0.${rem}솥", false, "rice")) else emptyList()) +
                     List(full) { VesselView.Item("pot", 100, "${it + 1}솥", false, "rice") })
                     .ifEmpty { listOf(VesselView.Item("pot", 0, "없음", false, "rice")) }
             } else pv.items = list
-            value.text = (if (want - want.toInt() > 0.01) "%.1f" else "%.0f").format(want) + "솥"
+            value.text = if (rem > 0) "${full}.${rem}솥" else "${full}솥"
             val dark = editing
             applyBtn.setTextColor(Color.parseColor(if (dark) "#FFFFFF" else "#111827"))
             applyBtn.background = round(if (dark) "#111827" else "#FFFFFF", if (dark) "#111827" else "#D1D5DB")
@@ -296,9 +297,9 @@ class MainActivity : Activity() {
         if (started) card.addView(text("솥을 길게 누르면 % 를 고칠 수 있어요", 12f).apply { setTextColor(Color.parseColor("#6B7280")) })
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         row.addView(text("솥 수", 15f, bold = true).apply { setPadding(0, dp(8), dp(8), 0) })
-        row.addView(button("−") { want = (want - 0.5).coerceAtLeast(0.0); riceEdit = want; upd() }, LinearLayout.LayoutParams(dp(56), ViewGroup.LayoutParams.WRAP_CONTENT))
+        row.addView(button("−") { want = (Math.round((want - 0.1) * 10) / 10.0).coerceAtLeast(0.0); riceEdit = want; upd() }, LinearLayout.LayoutParams(dp(56), ViewGroup.LayoutParams.WRAP_CONTENT))
         row.addView(value, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { topMargin = dp(8) })
-        row.addView(button("+") { want = (want + 0.5).coerceAtMost(8.0); riceEdit = want; upd() }, LinearLayout.LayoutParams(dp(56), ViewGroup.LayoutParams.WRAP_CONTENT))
+        row.addView(button("+") { want = (Math.round((want + 0.1) * 10) / 10.0).coerceAtMost(8.0); riceEdit = want; upd() }, LinearLayout.LayoutParams(dp(56), ViewGroup.LayoutParams.WRAP_CONTENT))
         row.addView(applyBtn, LinearLayout.LayoutParams(dp(72), ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) })
         card.addView(row)
         upd()

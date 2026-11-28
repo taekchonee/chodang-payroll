@@ -59,7 +59,15 @@ class Soup(context: Context) {
     private fun pots() = RemoteConfig.soups
     private fun rice() = RemoteConfig.rice
     private fun today(now: Long = System.currentTimeMillis()) = SimpleDateFormat("yyyy-MM-dd", Locale.KOREA).format(Date(now))
-    private fun started(k: String) = if (k == RICE) prefs.getString("rice_day", "") == today() else prefs.getBoolean("started_$k", false) && prefs.contains("vats_$k")
+    private fun started(k: String) = if (k == RICE) prefs.contains("rice_pots") else prefs.getBoolean("started_$k", false) && prefs.contains("vats_$k")
+
+    private fun ensureRiceDay(now: Long) {
+        val t = today(now)
+        if (prefs.getString("rice_day", "") != t) {
+            prefs.edit().putString("rice_day", t).putFloat("rice_used", 0f).putLong("rice_start", now)
+                .putBoolean("alerted_rice", false).apply()
+        }
+    }
 
     // ---------------- 바트 저장 ----------------
 
@@ -137,6 +145,7 @@ class Soup(context: Context) {
     private fun sold(key: String, n: Int, why: String) {
         if (!started(key)) return
         if (key == RICE) {
+            ensureRiceDay(System.currentTimeMillis())
             val a = riceAmts(); take(a, a.map { maxOf(it, rice().perPot.toDouble()) }, n.toDouble()); saveRice(a)
             prefs.edit().putFloat("rice_used", prefs.getFloat("rice_used", 0f) + n).apply()
             Diag.add("공기밥 ${if (n > 0) "$n" else "취소 ${-n}"} ($why) → ${a.sum().roundToInt()}공기 남음")
@@ -184,8 +193,14 @@ class Soup(context: Context) {
     @Synchronized fun open(key: String): Boolean {
         val now = System.currentTimeMillis()
         if (key == RICE) {
-            if (!started(RICE)) return false
             snapshot(key)
+            if (!started(RICE)) {
+                prefs.edit().putString("rice_pots", "[0.0]").putString("rice_day", today(now))
+                    .putFloat("rice_used", 0f).putLong("rice_start", now)
+                    .putString("rice_cook", "[]").putBoolean("alerted_rice", false).apply()
+            } else {
+                ensureRiceDay(now)
+            }
             val c = cooking().apply { add(now + rice().cookMin * 60_000L) }
             prefs.edit().putString("rice_cook", JSONArray(c).toString()).putBoolean("alerted_rice", false).apply()
             Diag.add("공기밥 새로 지음 (${rice().cookMin}분 뒤 +${rice().perPot}공기)")
@@ -206,6 +221,7 @@ class Soup(context: Context) {
     @Synchronized fun set(key: String, i: Int, pct: Int): Boolean {
         if (!started(key) || pct !in 0..100) return false
         if (key == RICE) {
+            ensureRiceDay(System.currentTimeMillis())
             val a = riceAmts(); if (i !in a.indices) return false
             snapshot(key)
             a[i] = rice().perPot * pct / 100.0
@@ -225,19 +241,21 @@ class Soup(context: Context) {
     }
 
     /**
-     * 솥 수 맞추기 (0.5 단위, 하루 중 언제든). 반 솥이 있으면 그게 '지금' 솥.
-     * 그날 처음이면 그때부터 셈 시작, 이미 세는 중이면 남은 밥만 맞춤(짓는 중인 밥·오늘 판매 기록은 그대로).
+     * 솥 수 맞추기 (0.1 단위, 하루 중 언제든). 나머지 솥이 있으면 그게 '지금' 솥.
+     * 처음이면 그때부터 셈 시작, 이미 세는 중이면 남은 밥만 맞춤(짓는 중인 밥·오늘 판매 기록은 그대로).
      */
     @Synchronized fun riceStart(pots: Double): Boolean {
         if (pots < 0 || pots > 20) return false
         snapshot(RICE)
         val now = System.currentTimeMillis(); val per = rice().perPot.toDouble()
-        val full = pots.toInt(); val part = pots - full
-        val a = (if (part > 0.01) listOf(part * per) else emptyList()) + List(full) { per }
+        val tenths = (pots * 10).roundToInt()
+        val full = tenths / 10; val rem = tenths % 10
+        val a = (if (rem > 0) listOf(rem / 10.0 * per) else emptyList()) + List(full) { per }
         if (!started(RICE)) prefs.edit().putString("rice_day", today(now)).putFloat("rice_used", 0f).putLong("rice_start", now)
             .putString("rice_cook", "[]").putBoolean("alerted_rice", false).apply()
+        else ensureRiceDay(now)
         saveRice(a)
-        Diag.add("공기밥 솥 수 맞춤: ${pots}솥")
+        Diag.add("공기밥 솥 수 맞춤: ${"%.1f".format(tenths / 10.0)}솥")
         checkRice(now)
         return true
     }
@@ -302,6 +320,7 @@ class Soup(context: Context) {
     /** 다 지어진 밥 더하기 + 밥 지을지 판단 (몇 초마다 불러도 됨) */
     @Synchronized fun tick(now: Long) {
         if (!started(RICE)) return
+        ensureRiceDay(now)
         val c = cooking()
         val done = c.filter { it <= now }
         if (done.isNotEmpty()) {
