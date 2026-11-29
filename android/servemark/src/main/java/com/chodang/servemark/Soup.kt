@@ -212,7 +212,9 @@ class Soup(context: Context) {
         val v = if (started(key)) vats(key) else mutableListOf()
         val b = (v.maxOfOrNull { it.batch } ?: -1) + 1
         VATS.forEach { (size, frac) -> v += Vat(size, p.pot * frac, p.pot * frac, b) }
-        prefs.edit().putBoolean("started_$key", true).putBoolean("alerted_$key", false).apply()
+        val ed = prefs.edit().putBoolean("started_$key", true).putBoolean("alerted_$key", false)
+        if (key == "miyeok") ed.remove("miyeok_cook_end")
+        ed.apply()
         saveVats(key, v)
         Diag.add("${p.name} 조리완료 → ${"%.1f".format(v.sumOf { it.amt })}${p.unit} 남음")
         return true
@@ -338,7 +340,39 @@ class Soup(context: Context) {
     }
 
     /** 다 지어진 밥 더하기 + 밥 지을지 판단 (몇 초마다 불러도 됨) */
+    @Synchronized fun startMiyeokTimer(now: Long = System.currentTimeMillis()): Boolean {
+        prefs.edit().putLong("miyeok_cook_end", now + 120L * 60_000L).apply()
+        Diag.add("미역국 120분 조리 타이머 시작")
+        return true
+    }
+
+    @Synchronized fun cancelMiyeokTimer(): Boolean {
+        prefs.edit().remove("miyeok_cook_end").apply()
+        Diag.add("미역국 조리 타이머 취소")
+        return true
+    }
+
+    private fun fireMiyeokDoneWebhook() {
+        kotlin.concurrent.thread(name = "miyeok-ha", isDaemon = true) {
+            runCatching {
+                val conn = (java.net.URL("http://192.168.0.45/api/webhook/chodang_miyeok_done").openConnection() as java.net.HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 3000
+                    readTimeout = 3000
+                }
+                try { conn.responseCode } finally { conn.disconnect() }
+            }.onFailure { Diag.add("미역국 HA 웹훅 실패: ${it.message}") }
+        }
+    }
+
     @Synchronized fun tick(now: Long) {
+        val mEnd = prefs.getLong("miyeok_cook_end", 0L)
+        if (mEnd in 1..now) {
+            prefs.edit().remove("miyeok_cook_end").apply()
+            open("miyeok")
+            Diag.add("미역국 120분 조리 완료 → 바트 채움 + 가스밸브 차단 호출")
+            fireMiyeokDoneWebhook()
+        }
         if (!started(RICE)) return
         ensureRiceDay(now)
         val c = cooking()
@@ -390,7 +424,8 @@ class Soup(context: Context) {
             }
             arr.put(JSONObject().put("key", p.key).put("kind", "soup").put("name", p.name).put("ready", p.ready)
                 .put("started", st).put("remain", v.sumOf { it.amt }.roundToInt()).put("pot", p.pot).put("alertPct", p.alertPct)
-                .put("unit", p.unit).put("action", p.action).put("say", p.say).put("low", soupLow(p)).put("vats", va))
+                .put("unit", p.unit).put("action", p.action).put("say", p.say).put("low", soupLow(p)).put("vats", va)
+                .put("miyeokCookEndAt", if (p.key == "miyeok") prefs.getLong("miyeok_cook_end", 0L) else 0L))
         }
         val rc = rice()
         val o = JSONObject().put("key", RICE).put("kind", "rice").put("name", "공기밥").put("ready", rc.perPot > 0 && rc.menus.isNotEmpty())

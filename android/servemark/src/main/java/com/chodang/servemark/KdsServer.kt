@@ -51,6 +51,97 @@ class KdsServer(context: Context, private val kitchen: Kitchen, private val anno
     private val ttsCache = LinkedHashMap<String, CachedAudio>(TTS_CACHE_MAX_ITEMS, 0.75f, true)
     private var ttsCacheBytes = 0
     private val todos = TodoStore(app)
+    @Volatile private var lastCallOwnerAt = 0L
+    @Volatile private var dashTofuTemp = ""
+    @Volatile private var dashCookerStatus = ""
+    @Volatile private var dashWeather = ""
+    @Volatile private var dashWeatherTemp = ""
+    @Volatile private var weatherFetchAt = 0L
+    @Volatile private var weatherFetching = false
+
+    private fun soupJsonWithStats(): String {
+        val obj = org.json.JSONObject(soup.json())
+        obj.put("stats", kitchen.statsJson())
+        return obj.toString()
+    }
+
+    private fun refreshWeatherIfDue() {
+        val now = System.currentTimeMillis()
+        if (weatherFetching || now - weatherFetchAt < 15 * 60_000L) return
+        weatherFetching = true
+        thread(name = "kds-weather", isDaemon = true) {
+            try {
+                val url = "https://api.open-meteo.com/v1/forecast?latitude=37.46&longitude=126.95&hourly=temperature_2m,precipitation_probability,weathercode&timezone=Asia%2FSeoul&forecast_days=2"
+                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 3000
+                    readTimeout = 3000
+                }
+                val body = try {
+                    if (conn.responseCode != 200) return@thread
+                    conn.inputStream.bufferedReader(Charsets.UTF_8).readText()
+                } finally {
+                    conn.disconnect()
+                }
+                val root = org.json.JSONObject(body)
+                val hourly = root.optJSONObject("hourly") ?: return@thread
+                val times = hourly.optJSONArray("time") ?: return@thread
+                val temps = hourly.optJSONArray("temperature_2m") ?: return@thread
+                val probs = hourly.optJSONArray("precipitation_probability") ?: return@thread
+                val codes = hourly.optJSONArray("weathercode") ?: return@thread
+                val cal = java.util.Calendar.getInstance().apply { add(java.util.Calendar.DAY_OF_YEAR, 1) }
+                val tomPrefix = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(cal.time)
+                var maxT = -99.0
+                var minT = 99.0
+                var rainHour = -1
+                var snowHour = -1
+                var cloudy = false
+                for (i in 0 until times.length()) {
+                    val ts = times.optString(i)
+                    if (!ts.startsWith(tomPrefix)) continue
+                    val hr = ts.substringAfter("T").substringBefore(":").toIntOrNull() ?: continue
+                    val t = temps.optDouble(i, 0.0)
+                    if (t > maxT) maxT = t
+                    if (t < minT) minT = t
+                    if (hr in 6..22) {
+                        val code = codes.optInt(i, 0)
+                        val prob = probs.optInt(i, 0)
+                        val isSnow = code in 71..77 || code == 85 || code == 86
+                        val isRain = code in 51..67 || code in 80..82 || code in 95..99 || prob >= 50
+                        if (isSnow && snowHour < 0) snowHour = hr
+                        else if (isRain && rainHour < 0) rainHour = hr
+                        if (code in 2..48) cloudy = true
+                    }
+                }
+                val tempRange = if (maxT > -50 && minT < 60) "${kotlin.math.round(minT).toInt()}~${kotlin.math.round(maxT).toInt()}°C" else ""
+                dashWeatherTemp = tempRange
+                dashWeather = when {
+                    snowHour >= 0 -> "내일 ${snowHour}시부터 눈"
+                    rainHour >= 0 -> "내일 ${rainHour}시부터 비"
+                    cloudy -> "내일 구름·흐림"
+                    else -> "내일 맑음"
+                }
+                weatherFetchAt = System.currentTimeMillis()
+            } catch (_: Exception) {
+            } finally {
+                weatherFetching = false
+            }
+        }
+    }
+
+    private fun stateJson(): String {
+        refreshWeatherIfDue()
+        val obj = org.json.JSONObject(kitchen.json())
+        obj.put("notice", todos.getNotice())
+        obj.put("todos", org.json.JSONObject(todos.listJson()).optJSONArray("items") ?: org.json.JSONArray())
+        obj.put("soup", org.json.JSONObject(soup.json()))
+        obj.put("dash", org.json.JSONObject()
+            .put("weather", dashWeather)
+            .put("weatherTemp", dashWeatherTemp)
+            .put("tofuTemp", dashTofuTemp)
+            .put("cooker", dashCookerStatus))
+        return obj.toString()
+    }
 
     fun start() {
         if (server != null) return
@@ -98,7 +189,39 @@ class KdsServer(context: Context, private val kitchen: Kitchen, private val anno
             method == "GET" && (path == "/" || path == "/index.html") ->
                 send(sock, 200, "text/html; charset=utf-8", RemoteConfig.kdsHtml())
             method == "GET" && path == "/api/state" ->
-                send(sock, 200, "application/json; charset=utf-8", kitchen.json().toByteArray())
+                send(sock, 200, "application/json; charset=utf-8", stateJson().toByteArray())
+            method == "GET" && path == "/api/recipes" ->
+                send(sock, 200, "application/json; charset=utf-8", RemoteConfig.recipesJson())
+            method == "GET" && path == "/api/notice" ->
+                send(sock, 200, "application/json; charset=utf-8", todos.getNoticeJson().toByteArray())
+            method == "POST" && path == "/api/notice" ->
+                send(sock, 200, "application/json; charset=utf-8", todos.setNotice(q("text").orEmpty()).toByteArray())
+            method == "POST" && path == "/api/dash" -> {
+                q("tofu")?.trim()?.let { if (it.isNotEmpty()) dashTofuTemp = it }
+                q("cooker")?.trim()?.let { if (it.isNotEmpty()) dashCookerStatus = it }
+                send(sock, 200, "application/json", "{\"ok\":true}".toByteArray())
+            }
+            method == "POST" && path == "/api/call_owner" -> {
+                val now = System.currentTimeMillis()
+                val left = ((30_000L - (now - lastCallOwnerAt)) / 1000L).toInt()
+                if (left > 0) {
+                    send(sock, 200, "application/json", "{\"ok\":false,\"cooldownSec\":$left}".toByteArray())
+                } else {
+                    lastCallOwnerAt = now
+                    Diag.add("주방 → 사장님 호출")
+                    thread(name = "call-owner", isDaemon = true) {
+                        runCatching {
+                            val conn = (URL("http://192.168.0.45/api/webhook/chodang_call_owner").openConnection() as HttpURLConnection).apply {
+                                requestMethod = "POST"
+                                connectTimeout = 3000
+                                readTimeout = 3000
+                            }
+                            try { conn.responseCode } finally { conn.disconnect() }
+                        }
+                    }
+                    send(sock, 200, "application/json", "{\"ok\":true,\"cooldownSec\":30}".toByteArray())
+                }
+            }
             method == "POST" && path == "/api/cook" && id != null -> {
                 main.post { kitchen.cook(id, System.currentTimeMillis()); Diag.add("주방 조리완료: $id"); onChange() }
                 send(sock, 200, "application/json", "{\"ok\":true}".toByteArray())
@@ -126,31 +249,36 @@ class KdsServer(context: Context, private val kitchen: Kitchen, private val anno
                 send(sock, 200, "application/json", "{\"ok\":${msgText.isNotEmpty()}}".toByteArray())
             }
             method == "GET" && path == "/api/soup" ->
-                send(sock, 200, "application/json; charset=utf-8", soup.json().toByteArray())
+                send(sock, 200, "application/json; charset=utf-8", soupJsonWithStats().toByteArray())
             method == "GET" && path == "/api/busy" ->
                 send(sock, 200, "application/json; charset=utf-8", busy.json().toByteArray())
             method == "POST" && path == "/api/soup/open" -> {
                 val ok = q("key")?.let { soup.open(it) } ?: false
-                send(sock, 200, "application/json; charset=utf-8", soup.json().replaceFirst("{", "{\"ok\":$ok,").toByteArray())
+                send(sock, 200, "application/json; charset=utf-8", soupJsonWithStats().replaceFirst("{", "{\"ok\":$ok,").toByteArray())
+            }
+            method == "POST" && path == "/api/soup/miyeok_timer" -> {
+                val action = q("action") ?: "start"
+                val ok = if (action == "cancel") soup.cancelMiyeokTimer() else soup.startMiyeokTimer()
+                send(sock, 200, "application/json; charset=utf-8", soupJsonWithStats().replaceFirst("{", "{\"ok\":$ok,").toByteArray())
             }
             method == "POST" && path == "/api/soup/rice_done" -> {
                 val ok = soup.finishRiceCook()
-                send(sock, 200, "application/json; charset=utf-8", soup.json().replaceFirst("{", "{\"ok\":$ok,").toByteArray())
+                send(sock, 200, "application/json; charset=utf-8", soupJsonWithStats().replaceFirst("{", "{\"ok\":$ok,").toByteArray())
             }
             method == "POST" && path == "/api/soup/undo" -> {
                 val ok = q("key")?.let { soup.undo(it) } ?: false
-                send(sock, 200, "application/json; charset=utf-8", soup.json().replaceFirst("{", "{\"ok\":$ok,").toByteArray())
+                send(sock, 200, "application/json; charset=utf-8", soupJsonWithStats().replaceFirst("{", "{\"ok\":$ok,").toByteArray())
             }
             method == "POST" && path == "/api/soup/set" -> {
                 val ok = run {
                     val k = q("key"); val i = q("i")?.toIntOrNull(); val p = q("pct")?.toIntOrNull()
                     if (k == null || i == null || p == null) false else soup.set(k, i, p)
                 }
-                send(sock, 200, "application/json; charset=utf-8", soup.json().replaceFirst("{", "{\"ok\":$ok,").toByteArray())
+                send(sock, 200, "application/json; charset=utf-8", soupJsonWithStats().replaceFirst("{", "{\"ok\":$ok,").toByteArray())
             }
             method == "POST" && path == "/api/rice/start" -> {
                 val ok = q("pots")?.toDoubleOrNull()?.let { soup.riceStart(it) } ?: false
-                send(sock, 200, "application/json; charset=utf-8", soup.json().replaceFirst("{", "{\"ok\":$ok,").toByteArray())
+                send(sock, 200, "application/json; charset=utf-8", soupJsonWithStats().replaceFirst("{", "{\"ok\":$ok,").toByteArray())
             }
             method == "GET" && path == "/say" ->
                 send(sock, 200, "text/html; charset=utf-8", sayPage().toByteArray())

@@ -62,6 +62,71 @@ class Kitchen(context: Context) {
     private var nextId = System.currentTimeMillis()
     @Volatile private var snapshot: String = "{\"tickets\":[]}"
 
+    private var statsDay = ""
+    private var paidSales = 0L
+    @Volatile private var activeSales = 0L
+    private var countChodang = 0
+    private var countJjamppong = 0
+    private var countJeyuk = 0
+
+    private fun todayStr(now: Long) = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(now))
+
+    private fun ensureStatsDay(now: Long) {
+        val d = todayStr(now)
+        if (statsDay == d) return
+        statsDay = d
+        paidSales = 0L
+        countChodang = 0
+        countJjamppong = 0
+        countJeyuk = 0
+        saveStats()
+    }
+
+    private fun adjustDailyCounts(items: Map<String, Int>, sign: Int) {
+        items.forEach { (name, qty) ->
+            val d = qty * sign
+            when {
+                name.contains("초당순두부") -> countChodang = (countChodang + d).coerceAtLeast(0)
+                name.contains("짬뽕순두부") -> countJjamppong = (countJjamppong + d).coerceAtLeast(0)
+                name.contains("제육") -> countJeyuk = (countJeyuk + d).coerceAtLeast(0)
+            }
+        }
+        saveStats()
+    }
+
+    private fun saveStats() {
+        prefs.edit()
+            .putString("stats_day", statsDay)
+            .putLong("paid_sales", paidSales)
+            .putInt("cnt_chodang", countChodang)
+            .putInt("cnt_jjamppong", countJjamppong)
+            .putInt("cnt_jeyuk", countJeyuk)
+            .apply()
+    }
+
+    @Synchronized fun recordSale(amount: Long, now: Long = System.currentTimeMillis()) {
+        if (amount <= 0L) return
+        ensureStatsDay(now)
+        paidSales += amount
+        saveStats()
+    }
+
+    fun setActiveSales(amount: Long) {
+        activeSales = amount.coerceAtLeast(0L)
+    }
+
+    @Synchronized fun statsJson(now: Long = System.currentTimeMillis()): JSONObject {
+        ensureStatsDay(now)
+        val total = paidSales + activeSales
+        return JSONObject()
+            .put("paidSales", paidSales)
+            .put("activeSales", activeSales)
+            .put("totalSales", total)
+            .put("chodang", countChodang)
+            .put("jjamppong", countJjamppong)
+            .put("jeyuk", countJeyuk)
+    }
+
     /** 주방 방송 연결 (테이블, 문장 조각) / (전체 문장) */
     /** 주방 방송 연결: 짧은 이벤트 문구 하나씩 (예: "신규주문", "제육 2개 추가") */
     var announce: ((String) -> Unit)? = null
@@ -93,13 +158,17 @@ class Kitchen(context: Context) {
     fun json(): String = snapshot.let {
         val cfg = RemoteConfig.forKds()
         JSONObject(it).put("now", System.currentTimeMillis()).put("cfg", cfg)
-            .put("low", cfg.get("low")).put("extra", cfg.get("extra")).put("batch", cfg.get("batch")).toString()
+            .put("low", cfg.get("low")).put("extra", cfg.get("extra")).put("batch", cfg.get("batch"))
+            .put("stats", statsJson())
+            .toString()
     }
 
     // ---------------- 홀 화면을 읽고 반영 ----------------
 
     /** 테이블에 주문이 처음 보였을 때 */
     @Synchronized fun newOrder(table: String, items: Map<String, Int>, now: Long) {
+        ensureStatsDay(now)
+        adjustDailyCounts(items, +1)
         tickets.removeAll { it.table == table && it.voided == 0L }
         lastItems[table] = items
         start[table] = now
@@ -133,6 +202,9 @@ class Kitchen(context: Context) {
         }
         lastItems[table] = items
         if (added.isEmpty() && removed.isEmpty()) return false
+        ensureStatsDay(now)
+        if (added.isNotEmpty()) adjustDailyCounts(added, +1)
+        if (removed.isNotEmpty()) adjustDailyCounts(removed, -1)
 
         // 추가 주문 → "추가주문, 5번 테이블, 짬뽕순두부 1개" (조리할 메뉴만 읽음)
         if (needsCooking(added)) {
@@ -190,6 +262,8 @@ class Kitchen(context: Context) {
 
     /** 주문 전체 취소: 카드에 '주문 취소'를 잠깐 띄운 뒤 expire() 가 지움 */
     @Synchronized fun voidTable(table: String, now: Long) {
+        ensureStatsDay(now)
+        lastItems[table]?.let { adjustDailyCounts(it, -1) }
         if (tickets.any { it.table == table && it.voided == 0L }) ev("void")
         tickets.filter { it.table == table && it.voided == 0L }.forEach { it.voided = now }
         lastItems.remove(table); start.remove(table); unserved.remove(table)
@@ -286,6 +360,12 @@ class Kitchen(context: Context) {
 
     private fun load() {
         nextId = maxOf(nextId, prefs.getLong("nextId", 0L))
+        statsDay = prefs.getString("stats_day", "").orEmpty()
+        paidSales = prefs.getLong("paid_sales", 0L)
+        countChodang = prefs.getInt("cnt_chodang", 0)
+        countJjamppong = prefs.getInt("cnt_jjamppong", 0)
+        countJeyuk = prefs.getInt("cnt_jeyuk", 0)
+        ensureStatsDay(System.currentTimeMillis())
         runCatching {
             val arr = JSONArray(prefs.getString("tickets", "[]"))
             for (i in 0 until arr.length()) {

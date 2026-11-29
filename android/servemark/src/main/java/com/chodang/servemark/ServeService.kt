@@ -72,7 +72,7 @@ class ServeService : AccessibilityService() {
     private val ticker = object : Runnable {
         override fun run() {
             if (::kitchen.isInitialized) kitchen.expire(System.currentTimeMillis())
-            if (::soup.isInitialized && ++soupTicks % 10 == 0) soup.tick(System.currentTimeMillis())
+            if (::soup.isInitialized && ++soupTicks % 5 == 0) soup.tick(System.currentTimeMillis())
             RemoteConfig.refreshIfDue()
             scan(); handler.postDelayed(this, 3000)
         }
@@ -268,8 +268,17 @@ class ServeService : AccessibilityService() {
         updateSaleButton(root)
         val found = mutableListOf<Table>()
         findTables(root, found, 0)
-        // 같은 테이블이 겹쳐 잡히면 가장 작은 칸만 남깁니다.
-        visibleTables = found.groupBy { it.label }.map { (_, list) -> list.minByOrNull { it.bounds.width() * it.bounds.height() }!! }
+        // 같은 테이블이 겹쳐 잡히면 중간 크기(실제 테이블 칸) 기준으로 선택해 15/16번 등 내부 작은 박스 오인식을 막습니다.
+        val maxAreas = found.groupBy { it.label }.values.map { l -> l.maxOf { it.bounds.width().toLong() * it.bounds.height() } }.sorted()
+        val medArea = if (maxAreas.isNotEmpty()) maxAreas[maxAreas.size / 2] else 0L
+        visibleTables = found.groupBy { it.label }.map { (_, list) ->
+            val occ = list.filter { it.occupied }.ifEmpty { list }
+            val normal = if (medArea > 0L) occ.filter {
+                val a = it.bounds.width().toLong() * it.bounds.height()
+                a in (medArea * 45 / 100)..(medArea * 180 / 100)
+            } else emptyList()
+            (normal.ifEmpty { occ }).maxByOrNull { it.bounds.width().toLong() * it.bounds.height() }!!
+        }
         Diag.lastScan = "테이블 ${visibleTables.size}개: " + visibleTables.joinToString(" ") { it.label + if (it.occupied) "(주문)" else "" }
 
         // 테이블 화면이 확실할 때만(5개 이상 보일 때) 결제 완료·새 주문·추가 주문을 판단합니다.
@@ -306,6 +315,7 @@ class ServeService : AccessibilityService() {
     /** 방금 비워진 테이블: 결제/취소 신호(300ms)가 정리될 때까지만 1.5초 대기 후 처리합니다. */
     private data class Gone(val items: Map<String, Int>, val at: Long)
     private val gone = mutableMapOf<String, Gone>()
+    private val takeoutAmounts = mutableMapOf<String, Long>()
     @Volatile private var cancelPromptAt = 0L
     @Volatile private var payAt = 0L
     private var lastSignalText = ""
@@ -346,6 +356,8 @@ class ServeService : AccessibilityService() {
             kitchen.voidTable(table, now)
             Diag.add("$table 주문 취소 → 주방에 취소 표시")
         } else {
+            val paidAmt = marks.lastAmount(table)
+            if (paidAmt > 0L) kitchen.recordSale(paidAmt, now)
             kitchen.clearTable(table, forget = true)
             if (marks.has(table)) Diag.add("$table 결제 완료 → 서빙완료 표시 삭제")
         }
@@ -368,13 +380,18 @@ class ServeService : AccessibilityService() {
             }
         }
         if (addedGone) handler.postDelayed(scanRunnable, 1_600L)
-        // 포장: 서빙 순서·주방 카드와 별개로 국 남은 양만 셉니다.
+        // 포장: 서빙 순서·주방 카드와 별개로 국 남은 양과 매출을 셉니다.
         visibleTables.filter { it.label.startsWith("포장") }.forEach { t ->
-            if (t.occupied) soup.observe(t.label, itemsOf(t))
-            else if (soup.knows(t.label)) {
+            if (t.occupied) {
+                val amt = amountOf(t)
+                if (amt > 0L) takeoutAmounts[t.label] = amt
+                soup.observe(t.label, itemsOf(t))
+            } else if (soup.knows(t.label) || t.label in takeoutAmounts) {
                 val cancelled = isCancel(now)
                 Diag.add("${t.label} 비워짐 → ${if (cancelled) "취소로 봄" else "결제로 봄"} (취소신호 ${ago(now, cancelPromptAt)}, 결제신호 ${ago(now, payAt)})")
-                soup.release(t.label, cancelled)
+                if (soup.knows(t.label)) soup.release(t.label, cancelled)
+                val prevAmt = takeoutAmounts.remove(t.label) ?: 0L
+                if (!cancelled && prevAmt > 0L) kitchen.recordSale(prevAmt, now)
             }
         }
         visibleTables.forEach { t ->
@@ -419,6 +436,7 @@ class ServeService : AccessibilityService() {
             .map { it.label }
             .sortedWith(compareBy<String>({ if (marks.priority(it) > 0) 0 else 1 },
                 { marks.priority(it).takeIf { p -> p > 0 } ?: marks.orderSince(it) }))
+        kitchen.setActiveSales(visibleTables.filter { it.occupied }.sumOf { amountOf(it) })
         busy.evaluate(visibleTables, { marks.orderSince(it) }, { itemsOf(it) }, now)
     }
 

@@ -178,9 +178,9 @@ class VesselView(ctx: Context) : View(ctx) {
     }
 
     private fun liquidColors(color: String): Triple<Int, Int, Int> = when (color) {
-        "miyeok" -> Triple(Color.parseColor("#8FA763"), Color.parseColor("#5C7338"), Color.parseColor("#B6CA8D"))
-        "rice" -> Triple(Color.parseColor("#FDF9EC"), Color.parseColor("#E6D8B5"), Color.parseColor("#FFFDF7"))
-        else -> Triple(Color.parseColor("#F4D894"), Color.parseColor("#D5A64A"), Color.parseColor("#FBF0CE"))
+        "miyeok" -> Triple(Color.parseColor("#8FA763"), Color.parseColor("#5C7338"), Color.parseColor("#475C29"))
+        "rice" -> Triple(Color.parseColor("#F4DC9C"), Color.parseColor("#CFA252"), Color.parseColor("#A8792A"))
+        else -> Triple(Color.parseColor("#EBC061"), Color.parseColor("#BA7C1E"), Color.parseColor("#8E5A0E"))
     }
 
     private fun drawValueBadge(c: Canvas, text: String, cx: Float, cy: Float, maxW: Float, sizePx: Float, textColor: Int, bgColor: Int) {

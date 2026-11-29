@@ -52,6 +52,7 @@ object RemoteConfig {
     @Volatile var status = "앱 기본값"; private set
 
     @Volatile private var html: ByteArray? = null
+    @Volatile private var recipes: ByteArray? = null
     @Volatile private var lastTry = 0L
     private lateinit var dir: File
     private lateinit var app: Context
@@ -64,11 +65,17 @@ object RemoteConfig {
             runCatching { apply(f.readText()); status = "저장된 설정 (" + stamp(f.lastModified()) + ")" }
         }
         File(dir, "kds.html").takeIf { it.exists() }?.let { html = it.readBytes() }
+        File(dir, "recipes.json").takeIf { it.exists() }?.let { recipes = it.readBytes() }
         refreshIfDue()
     }
 
     /** 주방 화면 HTML (받은 것 → 앱 기본값) */
     fun kdsHtml(): ByteArray = html ?: app.assets.open("kds.html").use { it.readBytes() }
+
+    /** 레시피 JSON (받은 것 → 앱 기본값) */
+    fun recipesJson(): ByteArray = recipes ?: runCatching {
+        app.assets.open("recipes.json").use { it.readBytes() }
+    }.getOrElse { "{\"recipes\":[]}".toByteArray() }
 
     /** 주방 화면에 넘길 설정 */
     fun forKds(): JSONObject = JSONObject().put("amber", amberSec).put("red", redSec)
@@ -91,6 +98,10 @@ object RemoteConfig {
             runCatching {
                 val h = Updater.get(Updater.BASE + "kds.html?t=" + System.currentTimeMillis())
                 if (String(h, Charsets.UTF_8).contains("</html>")) { File(dir, "kds.html").writeBytes(h); html = h }
+            }
+            runCatching {
+                val rc = Updater.get(Updater.BASE + "recipes.json?t=" + System.currentTimeMillis())
+                if (String(rc, Charsets.UTF_8).contains("\"recipes\"")) { File(dir, "recipes.json").writeBytes(rc); recipes = rc }
             }
         }
     }

@@ -17,6 +17,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -413,6 +414,77 @@ class MainActivity : Activity() {
             sub = "긴 메뉴명을 짧은 약어로 빠르게 안내",
             sw = switchMenu,
         ))
+
+        addView(UiKit.divider(this@MainActivity, 12, 12))
+
+        val shortsRow = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(44)
+            isClickable = true
+            isFocusable = true
+            val texts = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+            texts.addView(TextView(this@MainActivity).apply {
+                text = "메뉴 축약어 설정"
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(UiKit.C.textPrimary)
+            })
+            texts.addView(TextView(this@MainActivity).apply {
+                text = "메뉴명=축약어 (예: 한우미역국=한미)"
+                textSize = 12f
+                setTextColor(UiKit.C.textSecondary)
+                setPadding(0, dp(2), 0, 0)
+            })
+            addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(12) })
+            addView(TextView(this@MainActivity).apply {
+                text = "설정 >"
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(UiKit.C.primary)
+            })
+            setOnClickListener { showMenuShortsDialog() }
+        }
+        addView(shortsRow)
+    }
+
+    private fun showMenuShortsDialog() {
+        val current = LinkedHashMap(RemoteConfig.defaultMenuShorts())
+        runCatching {
+            val raw = marks.menuShortsJson
+            if (raw.isNotBlank()) {
+                val o = org.json.JSONObject(raw)
+                o.keys().forEach { k -> current[k] = o.optString(k) }
+            }
+        }
+        val input = EditText(this).apply {
+            minLines = 5
+            maxLines = 10
+            textSize = 14f
+            setTextColor(UiKit.C.textPrimary)
+            setText(current.entries.joinToString("\n") { "${it.key}=${it.value}" })
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("메뉴 축약어 설정")
+            .setMessage("한 줄에 하나씩 '메뉴명=축약어' 형식으로 입력해 주세요.")
+            .setView(input)
+            .setPositiveButton("저장") { _, _ ->
+                val obj = org.json.JSONObject()
+                input.text.toString().lines().forEach { line ->
+                    val idx = line.indexOf('=')
+                    if (idx > 0) {
+                        val k = line.substring(0, idx).trim()
+                        val v = line.substring(idx + 1).trim()
+                        if (k.isNotEmpty() && v.isNotEmpty()) obj.put(k, v)
+                    }
+                }
+                marks.menuShortsJson = obj.toString()
+                Diag.add("메뉴 축약어 저장 (${obj.length()}개)")
+                toast("저장됐어요 (${obj.length()}개)")
+            }
+            .setNegativeButton("취소", null)
+            .show()
     }
 
     private fun buildSwitchRow(title: String, sub: String, sw: Switch): View = LinearLayout(this).apply {

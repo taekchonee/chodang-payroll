@@ -127,4 +127,22 @@ class TodoStore(context: Context) {
         if (removed) saveRaw(list)
         return listJson(now)
     }
+
+    @Synchronized
+    fun getNotice(): String = prefs.getString("notice", "").orEmpty()
+
+    @Synchronized
+    fun getNoticeJson(): String = JSONObject()
+        .put("ok", true)
+        .put("text", getNotice())
+        .put("updatedAt", prefs.getLong("notice_at", 0L))
+        .toString()
+
+    @Synchronized
+    fun setNotice(text: String, now: Long = System.currentTimeMillis()): String {
+        val clean = text.trim().take(120)
+        prefs.edit().putString("notice", clean).putLong("notice_at", now).apply()
+        Diag.add(if (clean.isEmpty()) "공지사항 지움" else "공지사항 변경: $clean")
+        return getNoticeJson()
+    }
 }

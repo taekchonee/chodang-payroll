@@ -52,20 +52,30 @@ class MainActivity : Activity() {
     // 상단 앱바 & 탭
     private lateinit var mainAppBar: View
     private lateinit var statusPill: UiKit.StatusPill
+    private lateinit var salesPill: TextView
     private lateinit var bellBtn: FrameLayout
     private lateinit var tabsWrap: View
     private lateinit var mainTabs: UiKit.SegmentedControl
 
     // 화면 컨테이너
     private lateinit var kitchenView: View
+    private lateinit var recipesView: View
     private lateinit var sayView: View
     private lateinit var settingsView: View
 
     // 주방 탭 뷰
+    private lateinit var noticeCard: LinearLayout
+    private lateinit var noticeTextView: TextView
+    private var lastNotice = "\u0000"
     private lateinit var todoCard: LinearLayout
     private lateinit var todoFlow: FlowBox
     private lateinit var todoEmptyText: TextView
     private var lastTodos = ""
+    private var miyeokEndAt = 0L
+    private var miyeokTimerView: TextView? = null
+    private lateinit var recipeListBox: LinearLayout
+    private var recipesLoaded = false
+    private var lastRecipesJson = ""
     private lateinit var emptyCard: LinearLayout
     private lateinit var emptyIcon: ImageView
     private lateinit var emptyTitle: TextView
@@ -136,10 +146,11 @@ class MainActivity : Activity() {
         root.addView(mainAppBar)
 
         // ---- Pill 세그먼트 탭 ----
-        mainTabs = UiKit.SegmentedControl(this, listOf("주방 현황", "직접 방송"), initialIndex = 0) { idx ->
+        mainTabs = UiKit.SegmentedControl(this, listOf("주방 현황", "레시피", "직접 방송"), initialIndex = 0) { idx ->
             tab = idx
             showTab()
-            loadSoup()
+            if (idx == 0) loadSoup()
+            if (idx == 1 && !recipesLoaded) loadRecipes()
         }
         tabsWrap = FrameLayout(this).apply {
             setPadding(dp(16), dp(12), dp(16), dp(6))
@@ -150,9 +161,10 @@ class MainActivity : Activity() {
         // ---- 본문 컨테이너 ----
         val body = FrameLayout(this)
         kitchenView = buildKitchen()
+        recipesView = buildRecipes()
         sayView = buildSay()
         settingsView = buildSettings()
-        listOf(kitchenView, sayView, settingsView).forEach {
+        listOf(kitchenView, recipesView, sayView, settingsView).forEach {
             body.addView(it, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
         root.addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -209,9 +221,16 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         titleGroup.addView(UiKit.text(this, "초당예반", 20f, UiColors.TEXT_PRIMARY, bold = true))
-        statusPill = UiKit.StatusPill(this).apply {
+        salesPill = UiKit.badge(this, "", UiColors.BG_SUBTLE, UiColors.TEXT_SECONDARY).apply {
+            visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 leftMargin = dp(8)
+            }
+        }
+        titleGroup.addView(salesPill)
+        statusPill = UiKit.StatusPill(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                leftMargin = dp(6)
             }
         }
         titleGroup.addView(statusPill)
@@ -260,7 +279,8 @@ class MainActivity : Activity() {
 
     private fun showTab() {
         kitchenView.visibility = if (!showingSettings && tab == 0) View.VISIBLE else View.GONE
-        sayView.visibility = if (!showingSettings && tab == 1) View.VISIBLE else View.GONE
+        recipesView.visibility = if (!showingSettings && tab == 1) View.VISIBLE else View.GONE
+        sayView.visibility = if (!showingSettings && tab == 2) View.VISIBLE else View.GONE
         mainTabs.setSelected(tab)
     }
 
@@ -302,7 +322,33 @@ class MainActivity : Activity() {
             clipToPadding = false
         }
 
-        // ---- 오늘 할 일 카드 (최상단) ----
+        // ---- 사장님 공지 배너 (최상단) ----
+        noticeCard = UiKit.card(this, fill = UiColors.WARNING_SOFT_BG, stroke = UiColors.WARNING_BORDER, padH = 14, padV = 11).apply {
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(10)
+            }
+            val row = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            row.addView(UiKit.badge(this@MainActivity, "공지", UiColors.WARNING, Color.WHITE).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    rightMargin = dp(8)
+                }
+            })
+            noticeTextView = UiKit.text(this@MainActivity, "사장님 공지를 적으려면 탭하세요", 13.5f, UiColors.TEXT_PRIMARY, bold = true)
+            row.addView(noticeTextView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(UiKit.text(this@MainActivity, "수정", 12f, UiColors.WARNING_TEXT, bold = true).apply {
+                setPadding(dp(8), 0, 0, 0)
+            })
+            addView(row)
+            setOnClickListener { showEditNoticeSheet() }
+        }
+        col.addView(noticeCard)
+
+        // ---- 오늘 할 일 카드 ----
         todoCard = UiKit.card(this, padH = 16, padV = 14).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(10)
@@ -430,9 +476,12 @@ class MainActivity : Activity() {
         thread {
             val s = runCatching { http("GET", "$base/api/soup") }.getOrNull()
             val td = runCatching { http("GET", "$base/api/todos") }.getOrNull()
+            val nt = runCatching { http("GET", "$base/api/notice") }.getOrNull()
             handler.post {
+                if (nt != null) renderNotice(nt)
                 if (td != null) renderTodos(td)
                 if (s != null) {
+                    updateSalesFromSoup(s)
                     showSoup(s)
                 } else if (lastSoup.isEmpty()) {
                     showEmptyState(
@@ -442,6 +491,70 @@ class MainActivity : Activity() {
                     )
                 }
             }
+        }
+    }
+
+    private fun updateSalesFromSoup(raw: String) {
+        val total = runCatching { JSONObject(raw).optJSONObject("stats")?.optLong("totalSales", 0L) ?: 0L }.getOrDefault(0L)
+        if (total > 0L) {
+            val man = total / 10000.0
+            salesPill.text = "%.1f만".format(Locale.US, man)
+            salesPill.visibility = View.VISIBLE
+        } else {
+            salesPill.visibility = View.GONE
+        }
+    }
+
+    private fun renderNotice(raw: String) {
+        val text = runCatching { JSONObject(raw).optString("text", "") }.getOrDefault("").trim()
+        if (text == lastNotice) return
+        lastNotice = text
+        if (text.isEmpty()) {
+            noticeTextView.text = "사장님 공지 없음 · 탭해서 작성"
+            noticeTextView.setTextColor(UiColors.TEXT_MUTED)
+            noticeTextView.typeface = Typeface.DEFAULT
+        } else {
+            noticeTextView.text = text
+            noticeTextView.setTextColor(UiColors.TEXT_PRIMARY)
+            noticeTextView.typeface = Typeface.DEFAULT_BOLD
+        }
+    }
+
+    private fun showEditNoticeSheet() {
+        val base = AlertService.baseUrl(prefs)
+        if (!connected() || base.isEmpty()) return toast("포스기와 연결된 뒤에 바꿀 수 있습니다")
+        UiKit.showBottomSheet(this, "사장님 공지", "직원 폰과 주방 화면에 함께 표시됩니다") { body, dlg ->
+            val cur = if (lastNotice == "\u0000") "" else lastNotice
+            val ed = UiKit.inputField(this, hintStr = "예: 오늘 단체예약 12시 16명", initial = cur, singleLine = false, minLinesCount = 2)
+            body.addView(ed, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            val btnRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(14)
+                }
+            }
+            btnRow.addView(
+                UiKit.button(this, "비우기", UiKit.ButtonStyle.SECONDARY, minHeightDp = 48) {
+                    dlg.dismiss()
+                    thread {
+                        val res = runCatching { http("POST", "$base/api/notice?text=") }.getOrNull()
+                        handler.post { if (res != null) { lastNotice = "\u0000"; renderNotice(res) } }
+                    }
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            btnRow.addView(
+                UiKit.button(this, "저장하기", UiKit.ButtonStyle.PRIMARY, minHeightDp = 48) {
+                    val t = ed.text.toString().trim()
+                    dlg.dismiss()
+                    thread {
+                        val res = runCatching { http("POST", "$base/api/notice?text=" + URLEncoder.encode(t, "UTF-8")) }.getOrNull()
+                        handler.post { if (res != null) { lastNotice = "\u0000"; renderNotice(res) } else toast("저장 실패") }
+                    }
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.5f).apply { leftMargin = dp(8) }
+            )
+            body.addView(btnRow)
         }
     }
 
@@ -482,10 +595,10 @@ class MainActivity : Activity() {
                 background = UiKit.rippleBg(bg, border, dp(1), dpF(999f), UiColors.RIPPLE_LIGHT)
 
                 val prefix = when (st) {
-                    "doing" -> "● "
-                    "tomorrow" -> "내일 · "
-                    "done" -> "✓ "
-                    else -> "○ "
+                    "doing" -> "[진행] "
+                    "tomorrow" -> "[내일] "
+                    "done" -> "[완료] "
+                    else -> "[오늘] "
                 }
                 val tv = TextView(this@MainActivity).apply {
                     this.text = prefix + text
@@ -505,7 +618,7 @@ class MainActivity : Activity() {
         val base = AlertService.baseUrl(prefs)
         if (!connected() || base.isEmpty()) return toast("포스기와 연결된 뒤에 추가할 수 있습니다")
         UiKit.showBottomSheet(this, "오늘 할 일 추가", "모든 직원 폰에 함께 공유됩니다") { body, dlg ->
-            val ed = UiKit.inputField(this, hintStr = "예: 들기름 발주, 두부 물 빼기")
+            val ed = UiKit.inputField(this, hintStr = "예 : 제육 소분, 야채 손질")
             body.addView(ed, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             body.addView(
                 UiKit.button(this, "추가하기", UiKit.ButtonStyle.PRIMARY) {
@@ -690,11 +803,53 @@ class MainActivity : Activity() {
                     UiColors.TEXT_MUTED
                 ).apply { setPadding(0, dp(4), 0, 0) }
             )
-            card.addView(
-                UiKit.button(
+            if (key == "miyeok") {
+                val mEnd = o.optLong("miyeokCookEndAt", 0L)
+                miyeokEndAt = mEnd
+                val cooking = mEnd > System.currentTimeMillis()
+                val timerBadge = UiKit.text(
+                    this,
+                    if (cooking) formatMiyeokLeft(mEnd) else "",
+                    13.5f,
+                    UiColors.PRIMARY_PRESSED,
+                    bold = true
+                ).apply {
+                    visibility = if (cooking) View.VISIBLE else View.GONE
+                    setPadding(0, dp(6), 0, 0)
+                }
+                miyeokTimerView = timerBadge
+                card.addView(timerBadge)
+
+                val actRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(12)
+                    }
+                }
+                val startBtn = UiKit.button(
+                    ctx = this,
+                    label = if (cooking) "타이머 취소" else "조리시작(120분)",
+                    style = if (cooking) UiKit.ButtonStyle.OUTLINE else UiKit.ButtonStyle.SECONDARY,
+                    minHeightDp = 48,
+                    textSizeSp = 13.5f
+                ) {
+                    if (cooking) {
+                        confirm("미역국 타이머 취소", "120분 조리 타이머를 취소할까요?", "네, 취소") {
+                            post("/api/soup/miyeok_timer?action=cancel", "miyeok", "미역국 타이머 취소")
+                        }
+                    } else {
+                        confirm("미역국 120분 조리시작", "120분 뒤 자동으로 가스밸브가 잠기고 조리완료(+${pot}${unit}) 처리됩니다. 시작할까요?", "네, 시작") {
+                            post("/api/soup/miyeok_timer?action=start", "miyeok", "미역국 120분 조리 시작")
+                        }
+                    }
+                }
+                val doneBtn = UiKit.button(
                     ctx = this,
                     label = "$action (+${pot}${unit})",
-                    style = if (low) UiKit.ButtonStyle.DANGER else UiKit.ButtonStyle.PRIMARY
+                    style = if (low) UiKit.ButtonStyle.DANGER else UiKit.ButtonStyle.PRIMARY,
+                    minHeightDp = 48,
+                    textSizeSp = 14f
                 ) {
                     confirm(
                         "$name $action",
@@ -702,12 +857,32 @@ class MainActivity : Activity() {
                         else "${pot}${unit}(1/4 바트 + 1/2 바트)부터 셉니다. 맞나요?",
                         "네, $action"
                     ) { post("/api/soup/open?key=$key", key, "$name $action") }
-                }.apply {
-                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = dp(12)
-                    }
                 }
-            )
+                actRow.addView(startBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                actRow.addView(doneBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f).apply {
+                    leftMargin = dp(8)
+                })
+                card.addView(actRow)
+            } else {
+                card.addView(
+                    UiKit.button(
+                        ctx = this,
+                        label = "$action (+${pot}${unit})",
+                        style = if (low) UiKit.ButtonStyle.DANGER else UiKit.ButtonStyle.PRIMARY
+                    ) {
+                        confirm(
+                            "$name $action",
+                            if (started) "남은 ${remain}${unit} + ${pot}${unit} = ${remain + pot}${unit}으로 바꿉니다. 맞나요?\n(새 1/4 바트 · 새 1/2 바트 추가)"
+                            else "${pot}${unit}(1/4 바트 + 1/2 바트)부터 셉니다. 맞나요?",
+                            "네, $action"
+                        ) { post("/api/soup/open?key=$key", key, "$name $action") }
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            topMargin = dp(12)
+                        }
+                    }
+                )
+            }
         }
         return card
     }
@@ -839,46 +1014,27 @@ class MainActivity : Activity() {
             }
         )
 
-        // 깔끔한 2버튼 분할 액션 행: [ 수량 맞추기 | 새로 지음 (+1솥) ]
-        val actRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(12)
+        card.addView(
+            UiKit.button(
+                ctx = this,
+                label = "수량 맞추기",
+                style = if (low) UiKit.ButtonStyle.DANGER else UiKit.ButtonStyle.PRIMARY,
+                iconRes = R.drawable.ic_sliders,
+                minHeightDp = 50,
+                textSizeSp = 15f
+            ) { showRiceAdjustSheet(o) }.apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(12)
+                }
             }
-        }
-        val adjustBtn = UiKit.button(
-            ctx = this,
-            label = "수량 맞추기",
-            style = UiKit.ButtonStyle.SECONDARY,
-            iconRes = R.drawable.ic_sliders,
-            minHeightDp = 50,
-            textSizeSp = 14.5f
-        ) { showRiceAdjustSheet(o) }
-        val cookBtn = UiKit.button(
-            ctx = this,
-            label = "새로 지음 (+1솥)",
-            style = if (low) UiKit.ButtonStyle.DANGER else UiKit.ButtonStyle.PRIMARY,
-            minHeightDp = 50,
-            textSizeSp = 15f
-        ) {
-            confirm(
-                "공기밥 새로 지음",
-                "${cookMin}분 뒤에 ${per}공기(1솥)가 더해집니다. 맞나요?",
-                "네, 지음"
-            ) { post("/api/soup/open?key=rice", "rice", "공기밥 새로 지음 · ${cookMin}분 뒤 +1솥") }
-        }
-        actRow.addView(adjustBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        actRow.addView(cookBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.35f).apply {
-            leftMargin = dp(8)
-        })
-        card.addView(actRow)
+        )
         return card
     }
 
     /** 모던 바텀시트: 공기밥 0.1/1솥 단위 수량 맞추기 */
     private fun showRiceAdjustSheet(o: JSONObject) {
         val per = o.optInt("perPot", 17)
+        val cookMin = o.optInt("cookMin", 40)
         val started = o.optBoolean("started")
         var want = if (started) Math.round(o.optDouble("potsNow", 0.0) * 10) / 10.0 else 2.0
 
@@ -966,6 +1122,22 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.5f).apply { leftMargin = dp(10) }
             )
             body.addView(actRow)
+            body.addView(
+                UiKit.button(this, "새로 지음 (+1솥 · ${cookMin}분)", UiKit.ButtonStyle.SECONDARY, minHeightDp = 46, textSizeSp = 14f) {
+                    confirm(
+                        "공기밥 새로 지음",
+                        "${cookMin}분 뒤에 ${per}공기(1솥)가 더해집니다. 맞나요?",
+                        "네, 지음"
+                    ) {
+                        dialog.dismiss()
+                        post("/api/soup/open?key=rice", "rice", "공기밥 새로 지음 · ${cookMin}분 뒤 +1솥")
+                    }
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(10)
+                    }
+                }
+            )
             updatePreview()
         }
     }
@@ -1132,6 +1304,160 @@ class MainActivity : Activity() {
         })
     }
 
+    // ---------------- Tier 1: 레시피 탭 ----------------
+
+    private fun buildRecipes(): View {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(28))
+            clipToPadding = false
+        }
+        col.addView(
+            UiKit.text(this, "양념 · 육수 계량 레시피", 13.5f, UiColors.TEXT_SECONDARY, bold = true).apply {
+                setPadding(dp(4), dp(2), 0, dp(10))
+            }
+        )
+        recipeListBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(recipeListBox)
+        renderRecipes(defaultRecipesJson())
+        return ScrollView(this).apply {
+            isFillViewport = true
+            addView(col)
+        }
+    }
+
+    private fun loadRecipes() {
+        val base = AlertService.baseUrl(prefs)
+        if (base.isEmpty()) return
+        thread {
+            val raw = runCatching { http("GET", "$base/api/recipes") }.getOrNull()
+            if (raw != null && raw.contains("\"recipes\"")) {
+                recipesLoaded = true
+                handler.post { renderRecipes(raw) }
+            }
+        }
+    }
+
+    private fun renderRecipes(raw: String) {
+        if (raw == lastRecipesJson) return
+        val arr = runCatching { JSONObject(raw).optJSONArray("recipes") }.getOrNull() ?: return
+        lastRecipesJson = raw
+        recipeListBox.removeAllViews()
+        for (i in 0 until arr.length()) {
+            val r = arr.getJSONObject(i)
+            val name = r.optString("name")
+            val baseName = r.optString("baseName")
+            val baseWeight = r.optDouble("baseWeight", 0.0)
+            val baseUnit = r.optString("baseUnit", "g")
+            val subs = r.optJSONArray("ingredients")
+            val subCount = subs?.length() ?: 0
+            val card = UiKit.card(this, padH = 16, padV = 14).apply {
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(10)
+                }
+                val row = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val left = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+                left.addView(UiKit.text(this@MainActivity, name, 16.5f, UiColors.TEXT_PRIMARY, bold = true))
+                val bwText = if (baseWeight == baseWeight.toLong().toDouble()) "${baseWeight.toLong()}$baseUnit" else "${baseWeight}$baseUnit"
+                left.addView(
+                    UiKit.text(this@MainActivity, "기준: $baseName $bwText · 부재료 ${subCount}종", 13f, UiColors.TEXT_SECONDARY).apply {
+                        setPadding(0, dp(3), 0, 0)
+                    }
+                )
+                row.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                row.addView(UiKit.badge(this@MainActivity, "계량", UiColors.PRIMARY_SOFT_BG, UiColors.PRIMARY_PRESSED, UiColors.PRIMARY_LIGHT))
+                addView(row)
+                setOnClickListener { showRecipeCalcSheet(r) }
+            }
+            recipeListBox.addView(card)
+        }
+    }
+
+    private fun showRecipeCalcSheet(r: JSONObject) {
+        val name = r.optString("name")
+        val baseName = r.optString("baseName")
+        val origWeight = r.optDouble("baseWeight", 100.0).coerceAtLeast(0.1)
+        val baseUnit = r.optString("baseUnit", "g")
+        val origLabel = if (origWeight == origWeight.toLong().toDouble()) "${origWeight.toLong()}" else "$origWeight"
+        val subs = r.optJSONArray("ingredients") ?: org.json.JSONArray()
+
+        UiKit.showBottomSheet(this, name, "원하는 $baseName 무게($baseUnit)를 입력하면 비율대로 계산합니다") { body, dlg ->
+            val ed = UiKit.inputField(
+                ctx = this,
+                hintStr = "$baseName ($baseUnit)",
+                initial = origLabel,
+                inputTypeFlags = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            )
+            body.addView(ed, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+            val listBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(14), 0, dp(4))
+            }
+            body.addView(listBox)
+
+            fun fmtVal(v: Double): String {
+                val rounded = Math.round(v * 10.0) / 10.0
+                return if (rounded == rounded.toLong().toDouble()) rounded.toLong().toString() else "%.1f".format(Locale.US, rounded)
+            }
+
+            fun recalc(w: Double) {
+                listBox.removeAllViews()
+                val ratio = (w.coerceAtLeast(0.0)) / origWeight
+                for (i in 0 until subs.length()) {
+                    val ing = subs.getJSONObject(i)
+                    val iName = ing.optString("name")
+                    val iUnit = ing.optString("unit", "g")
+                    val iAmt = ing.optDouble("amount", 0.0) * ratio
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(4), dp(8), dp(4), dp(8))
+                    }
+                    row.addView(UiKit.text(this, iName, 15f, UiColors.TEXT_PRIMARY), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    row.addView(UiKit.text(this, "${fmtVal(iAmt)}$iUnit", 16f, UiColors.PRIMARY_PRESSED, bold = true))
+                    listBox.addView(row)
+                    if (i < subs.length() - 1) listBox.addView(UiKit.divider(this, marginV = 2))
+                }
+            }
+
+            ed.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    val v = s?.toString()?.trim()?.toDoubleOrNull() ?: 0.0
+                    recalc(v)
+                }
+            })
+            recalc(origWeight)
+
+            body.addView(
+                UiKit.button(this, "닫기", UiKit.ButtonStyle.SECONDARY, minHeightDp = 46) { dlg.dismiss() }.apply {
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(12)
+                    }
+                }
+            )
+        }
+    }
+
+    private fun defaultRecipesJson(): String = """{"recipes":[
+{"name":"오이무침","baseName":"오이","baseWeight":3200,"baseUnit":"g","ingredients":[{"name":"멸치액젓","amount":96,"unit":"g"},{"name":"진간장","amount":96,"unit":"g"},{"name":"설탕","amount":176,"unit":"g"},{"name":"식초","amount":128,"unit":"g"},{"name":"고춧가루","amount":106,"unit":"g"},{"name":"다진마늘","amount":64,"unit":"g"},{"name":"쪽파","amount":240,"unit":"g"},{"name":"통깨","amount":32,"unit":"g"}]},
+{"name":"봄동겉절이","baseName":"봄동","baseWeight":800,"baseUnit":"g","ingredients":[{"name":"멸치액젓","amount":32,"unit":"g"},{"name":"진간장","amount":32,"unit":"g"},{"name":"설탕","amount":48,"unit":"g"},{"name":"매실액","amount":24,"unit":"g"},{"name":"고춧가루","amount":48,"unit":"g"},{"name":"다진마늘","amount":20,"unit":"g"},{"name":"쪽파","amount":60,"unit":"g"},{"name":"참기름","amount":16,"unit":"g"},{"name":"통깨","amount":12,"unit":"g"}]},
+{"name":"닭가슴살냉채","baseName":"닭가슴살","baseWeight":3200,"baseUnit":"g","ingredients":[{"name":"양조간장","amount":192,"unit":"g"},{"name":"식초","amount":224,"unit":"g"},{"name":"설탕","amount":192,"unit":"g"},{"name":"연겨자","amount":96,"unit":"g"},{"name":"다진마늘","amount":64,"unit":"g"},{"name":"참기름","amount":64,"unit":"g"}]},
+{"name":"아삭이고추","baseName":"아삭이고추","baseWeight":800,"baseUnit":"g","ingredients":[{"name":"된장","amount":120,"unit":"g"},{"name":"쌈장","amount":80,"unit":"g"},{"name":"고춧가루","amount":24,"unit":"g"},{"name":"다진마늘","amount":24,"unit":"g"},{"name":"올리고당","amount":40,"unit":"g"},{"name":"참기름","amount":24,"unit":"g"},{"name":"통깨","amount":12,"unit":"g"}]},
+{"name":"미역국","baseName":"자른미역","baseWeight":190,"baseUnit":"g","ingredients":[{"name":"소고기(양지)","amount":800,"unit":"g"},{"name":"들기름","amount":120,"unit":"g"},{"name":"국간장","amount":180,"unit":"g"},{"name":"참치액","amount":90,"unit":"g"},{"name":"다진마늘","amount":60,"unit":"g"},{"name":"후추","amount":2,"unit":"g"},{"name":"물","amount":11000,"unit":"g"}]},
+{"name":"황태해장국","baseName":"황태채","baseWeight":220,"baseUnit":"g","ingredients":[{"name":"무","amount":800,"unit":"g"},{"name":"들기름","amount":90,"unit":"g"},{"name":"국간장","amount":110,"unit":"g"},{"name":"새우젓","amount":60,"unit":"g"},{"name":"다진마늘","amount":50,"unit":"g"},{"name":"대파","amount":200,"unit":"g"},{"name":"계란","amount":10,"unit":"개"},{"name":"육수","amount":10000,"unit":"g"}]},
+{"name":"장조림","baseName":"돼지고기/소고기","baseWeight":12000,"baseUnit":"g","ingredients":[{"name":"진간장","amount":1800,"unit":"g"},{"name":"설탕","amount":720,"unit":"g"},{"name":"물엿","amount":480,"unit":"g"},{"name":"미림","amount":600,"unit":"g"},{"name":"양파","amount":1200,"unit":"g"},{"name":"대파","amount":600,"unit":"g"},{"name":"통마늘","amount":400,"unit":"g"},{"name":"생강","amount":80,"unit":"g"},{"name":"물","amount":8000,"unit":"g"}]},
+{"name":"쌈장소스(당조고추)","baseName":"당조고추","baseWeight":600,"baseUnit":"g","ingredients":[{"name":"된장","amount":180,"unit":"g"},{"name":"고추장","amount":60,"unit":"g"},{"name":"양파(다진것)","amount":120,"unit":"g"},{"name":"다진마늘","amount":30,"unit":"g"},{"name":"설탕","amount":30,"unit":"g"},{"name":"올리고당","amount":40,"unit":"g"},{"name":"참기름","amount":25,"unit":"g"},{"name":"통깨","amount":15,"unit":"g"}]},
+{"name":"꼬막(문어)샐러드","baseName":"꼬막/문어","baseWeight":150,"baseUnit":"g","ingredients":[{"name":"양조간장","amount":15,"unit":"g"},{"name":"식초","amount":15,"unit":"g"},{"name":"설탕","amount":12,"unit":"g"},{"name":"고춧가루","amount":6,"unit":"g"},{"name":"다진마늘","amount":5,"unit":"g"},{"name":"참기름","amount":8,"unit":"g"},{"name":"통깨","amount":4,"unit":"g"}]}
+]}"""
+
     // ---------------- Tier 1: 직접 방송 탭 ----------------
 
     private fun buildSay(): View {
@@ -1295,9 +1621,6 @@ class MainActivity : Activity() {
         bar.addView(UiKit.text(this, "설정", 19.5f, UiColors.TEXT_PRIMARY, bold = true).apply {
             setPadding(dp(6), 0, 0, 0)
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        bar.addView(UiKit.iconButton(this, R.drawable.ic_volume, "소리 확인", UiColors.PRIMARY, UiColors.PRIMARY_SOFT_BG) {
-            soundCheck()
-        })
         barWrap.addView(bar)
         barWrap.addView(View(this).apply {
             setBackgroundColor(UiColors.BORDER_SUBTLE)
@@ -1404,19 +1727,16 @@ class MainActivity : Activity() {
         }
         swRow.addView(menuSwitch)
         optCard.addView(swRow)
-        optCard.addView(UiKit.divider(this, marginV = 10))
-        optCard.addView(UiKit.actionRow(this, "메뉴 축약어 설정", "포스기에 저장된 메뉴별 읽기 약어를 편집합니다") {
-            editMenuShorts()
-        })
         col.addView(optCard)
 
-        // ---- Tier 2: 카드 2 — 목소리 · 알림음 ----
-        col.addView(sectionLabel("목소리 · 알림음"))
-        val voiceCard = UiKit.card(this).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(18)
-            }
-        }
+        // ---- Tier 2: 카드 2 — 목소리 · 알림음 (아코디언 접힘) ----
+        val voiceAccordion = UiKit.accordionSection(
+            ctx = this,
+            title = "목소리 · 알림음",
+            subtitle = "AI 여성 음성, 알림음 스타일, 폰 음성 속도",
+            iconRes = R.drawable.ic_volume,
+            initiallyExpanded = false
+        ) { voiceCard ->
 
         // 1) 목소리 모드 토글: 고급 AI 여성 음성(자동) vs 폰 기본 음성만
         voiceCard.addView(UiKit.text(this, "음성 모드", 14.5f, UiColors.TEXT_PRIMARY, bold = true))
@@ -1589,7 +1909,11 @@ class MainActivity : Activity() {
         voiceCard.addView(rateBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(8)
         })
-        col.addView(voiceCard)
+        }
+        voiceAccordion.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(14)
+        }
+        col.addView(voiceAccordion)
 
         // ---- Tier 3: 접기/펼치기 아코디언 (기본 접힘) ----
         val advanced = UiKit.accordionSection(
@@ -1786,12 +2110,61 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun formatMiyeokLeft(endAt: Long): String {
+        val sec = ((endAt - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
+        return "끓이는 중 · %02d:%02d".format(sec / 60L, sec % 60L)
+    }
+
     private fun soundCheck() {
-        val s = AlertService.instance ?: return toast("먼저 알림을 켜 주세요")
-        if (!s.isTtsReady()) return toast("음성 엔진을 준비하는 중입니다. 잠시 후 다시 눌러 주세요")
-        s.speak("소리 확인입니다. 잘 들리면 준비 완료입니다.")
-        if (!AlertService.status.contains("받는 중")) {
-            toast("소리는 확인됐지만 아직 포스기와 연결되지 않았습니다")
+        val issues = mutableListOf<String>()
+        if (!prefs.on) issues += "• 상단 종 버튼(주방 알림)이 꺼져 있습니다"
+        if (!hasNotificationPermission()) issues += "• 알림 권한이 허용되지 않았습니다"
+        if (!isBatteryUnrestricted()) issues += "• 배터리 사용이 '제한 없음'이 아닙니다"
+        val s = AlertService.instance
+        if (s == null || !s.isTtsReady()) issues += "• 폰 음성 엔진이 아직 준비되지 않았습니다"
+        val base = AlertService.baseUrl(prefs)
+        if (!connected() || base.isEmpty()) {
+            issues += "• 포스기와 연결되지 않았습니다"
+            if (!isFinishing && !isDestroyed) {
+                AlertDialog.Builder(this)
+                    .setTitle("연결 점검 결과")
+                    .setMessage("아래 항목을 확인해 주세요:\n\n" + issues.joinToString("\n"))
+                    .setPositiveButton("확인", null)
+                    .show()
+            }
+            return
+        }
+        toast("연결 상태를 확인하는 중...")
+        thread {
+            val soupOk = runCatching { http("GET", "$base/api/soup").isNotEmpty() }.getOrDefault(false)
+            val ttsOk = runCatching {
+                val c = (URL("$base/api/tts?text=" + URLEncoder.encode("테스트", "UTF-8") + "&voice=${prefs.ttsVoicePreset}").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"; connectTimeout = 1500; readTimeout = 2500
+                }
+                try { c.responseCode == 200 } finally { c.disconnect() }
+            }.getOrDefault(false)
+            if (!soupOk) issues += "• 포스기 응답(/api/soup)이 없습니다"
+            if (!ttsOk) issues += "• AI 음성 서버(/api/tts)가 응답하지 않습니다"
+            if (issues.isEmpty()) {
+                val ok = runCatching {
+                    http("POST", "$base/api/say?text=" + URLEncoder.encode("연결 확인 완료. 알림을 받을 준비가 되었습니다.", "UTF-8") + "&to=both")
+                    true
+                }.getOrDefault(false)
+                handler.post {
+                    if (ok) toast("연결 확인 완료 · 홈미니와 폰에서 소리를 확인하세요")
+                    else toast("방송 전송에 실패했습니다")
+                }
+            } else {
+                handler.post {
+                    if (!isFinishing && !isDestroyed) {
+                        AlertDialog.Builder(this)
+                            .setTitle("연결 점검 결과")
+                            .setMessage("아래 항목을 확인해 주세요:\n\n" + issues.joinToString("\n"))
+                            .setPositiveButton("확인", null)
+                            .show()
+                    }
+                }
+            }
         }
     }
 
@@ -1828,6 +2201,14 @@ class MainActivity : Activity() {
         }
         voiceText.text = "엔진: " + prefs.engine.ifEmpty { "폰 기본값" } + "  ·  목소리: " + prefs.voice.ifEmpty { "기본 한국어" }
         rateText.text = "%.1f배".format(Locale.US, prefs.rate)
+        miyeokTimerView?.let { tv ->
+            if (miyeokEndAt > System.currentTimeMillis()) {
+                tv.visibility = View.VISIBLE
+                tv.text = formatMiyeokLeft(miyeokEndAt)
+            } else {
+                tv.visibility = View.GONE
+            }
+        }
         if (showingSettings) refreshSetupCard()
     }
 
