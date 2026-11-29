@@ -447,21 +447,36 @@ footer{
 .hdr-stats b{color:#34D399;font-weight:800}
 
 /* Idle Dashboard & Night Saver (#13) */
-.night-wrap{width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#475569;gap:12px}
-.night-clk{font-family:var(--mono);font-size:96px;font-weight:800;color:#334155;letter-spacing:.04em}
-.night-sub{font-size:20px;font-weight:700;color:#475569}
-.dash-wrap{width:100%;height:100%;display:grid;grid-template-columns:repeat(3,1fr);gap:14px;padding:6px 4px;align-content:stretch;overflow-y:auto}
-.d-card{background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:18px;display:flex;flex-direction:column;gap:10px;min-height:0}
-.d-hdr{font-size:15px;font-weight:800;color:#94A3B8;letter-spacing:.02em;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border-soft);padding-bottom:8px}
-.d-notice{background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.35);color:#FDE68A;padding:10px 12px;border-radius:12px;font-size:16px;font-weight:700}
-.d-row{display:flex;align-items:center;justify-content:space-between;padding:7px 2px;border-bottom:1px dashed rgba(148,163,184,.12);font-size:17px;font-weight:700;color:#E2E8F0}
-.d-row:last-child{border-bottom:none}
-.d-val{font-family:var(--mono);font-size:18px;font-weight:800;color:#34D399}
-.d-val.warn{color:#FBBF24}
-.d-todo{display:flex;align-items:center;gap:8px;font-size:16px;font-weight:600;color:#E2E8F0;padding:5px 0}
-.d-tag{font-size:12px;font-weight:800;padding:2px 7px;border-radius:6px;background:rgba(16,185,129,.16);color:#34D399}
-.d-tag.doing{background:rgba(245,158,11,.2);color:#FCD34D}
-.d-wth{font-size:20px;font-weight:800;color:#38BDF8;padding:4px 0}
+.night-wrap{width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#475569;gap:14px}
+.night-clk{font-family:var(--mono);font-size:112px;font-weight:800;color:#475569;letter-spacing:.04em}
+.night-sub{font-size:22px;font-weight:700;color:#64748B}
+.dash-wrap{width:100%;height:100%;display:grid;grid-template-columns:1.1fr 1fr 1.15fr;gap:16px;padding:4px;align-content:stretch;overflow-y:auto}
+.d-card{background:var(--surface);border:1px solid var(--border);border-radius:20px;padding:18px 20px;display:flex;flex-direction:column;gap:12px;min-height:0;box-shadow:0 8px 24px rgba(0,0,0,.22)}
+.d-hdr{font-size:16px;font-weight:800;color:#94A3B8;letter-spacing:.02em;display:flex;align-items:center;justify-content:space-between;padding-bottom:6px;border-bottom:1px solid var(--border-soft)}
+.d-notice{background:linear-gradient(135deg,rgba(245,158,11,.22),rgba(180,83,9,.14));border:1.5px solid rgba(245,158,11,.5);color:#FEF3C7;padding:14px 16px;border-radius:16px;font-size:22px;font-weight:800;line-height:1.35}
+.d-todos{display:flex;flex-direction:column;gap:10px;overflow-y:auto;flex:1}
+.d-todo{display:flex;align-items:center;gap:12px;background:var(--elev);border:1px solid var(--border);border-radius:14px;padding:12px 16px;font-size:21px;font-weight:700;color:#F8FAFC}
+.d-tag{font-size:14px;font-weight:800;padding:4px 10px;border-radius:8px;background:rgba(16,185,129,.18);color:#34D399;flex-shrink:0}
+.d-tag.doing{background:rgba(245,158,11,.22);color:#FCD34D}
+.d-stack{display:flex;flex-direction:column;gap:12px;flex:1;justify-content:space-between}
+.d-tile{background:var(--elev);border:1px solid var(--border);border-radius:16px;padding:14px 18px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.d-tile.warn{background:rgba(239,68,68,.12);border-color:rgba(239,68,68,.45)}
+.d-tname{font-size:22px;font-weight:800;color:#E2E8F0}
+.d-tsub{font-size:14px;font-weight:700;color:#94A3B8;margin-top:4px}
+.d-tval{font-family:var(--mono);font-size:38px;font-weight:900;color:#34D399;letter-spacing:-.02em;white-space:nowrap}
+.d-tile.warn .d-tval{color:#FBBF24}
+.d-kpi2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.d-kbox{background:var(--elev);border:1px solid var(--border);border-radius:16px;padding:14px 16px;display:flex;flex-direction:column;gap:6px}
+.d-klbl{font-size:14px;font-weight:800;color:#94A3B8}
+.d-knum{font-family:var(--mono);font-size:38px;font-weight:900;color:#34D399;line-height:1.05}
+.d-knum.sky{color:#38BDF8}
+.d-cnt3{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.d-cbox{background:var(--elev);border:1px solid var(--border);border-radius:14px;padding:12px 10px;text-align:center}
+.d-clbl{font-size:14px;font-weight:700;color:#94A3B8}
+.d-cnum{font-family:var(--mono);font-size:32px;font-weight:900;color:#F8FAFC;margin-top:4px}
+.d-wbox{margin-top:auto;background:linear-gradient(135deg,rgba(56,189,248,.16),rgba(30,41,59,.8));border:1.5px solid rgba(56,189,248,.38);border-radius:16px;padding:16px 18px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.d-wth{font-size:26px;font-weight:900;color:#FFFFFF}
+.d-wtmp{font-family:var(--mono);font-size:26px;font-weight:900;color:#7DD3FC;white-space:nowrap}
 </style>
 </head>
 <body>
@@ -658,33 +673,42 @@ function renderIdleBoard(){
   const soupItems=(state.soup&&state.soup.items)||[];
   const dash=state.dash||{};
   const st=state.stats||{};
-  const man=st.totalSales?((st.totalSales/10000).toFixed(1)+'만원'):'0만원';
+  const man=st.totalSales?((st.totalSales/10000).toFixed(1)+'만'):'0만';
 
   const col1='<div class="d-card"><div class="d-hdr"><span>공지 · 오늘 할 일</span></div>'+
     (notice?'<div class="d-notice">📢 '+esc(notice)+'</div>':'')+
-    (todos.length?todos.slice(0,8).map(t=>'<div class="d-todo"><span class="d-tag'+(t.status==='doing'?' doing':'')+'">'+(t.status==='doing'?'진행':'오늘')+'</span><span>'+esc(t.text)+'</span></div>').join(''):'<div style="color:#64748B;font-size:15px">등록된 오늘 할 일이 없습니다</div>')+
-    '</div>';
+    '<div class="d-todos">'+
+    (todos.length?todos.slice(0,6).map(t=>'<div class="d-todo"><span class="d-tag'+(t.status==='doing'?' doing':'')+'">'+(t.status==='doing'?'진행':'오늘')+'</span><span>'+esc(t.text)+'</span></div>').join(''):'<div style="color:#64748B;font-size:19px;font-weight:700;padding:18px 4px">등록된 오늘 할 일이 없습니다</div>')+
+    '</div></div>';
 
   const soupRows=soupItems.map(it=>{
     if(it.key==='rice'){
       const p=it.started?(Number(it.potsNow||0).toFixed(1)+'솥'):'시작 전';
-      const c=(it.cooking&&it.cooking.length)?' · 취사 '+it.cooking[0]+'분':'';
-      return '<div class="d-row"><span>공기밥</span><span class="d-val'+(it.low?' warn':'')+'">'+esc(p+c)+'</span></div>';
+      const subParts=[];
+      if(dash.cooker)subParts.push('밥솥 '+dash.cooker);
+      if(it.cooking&&it.cooking.length)subParts.push('취사 완료 '+it.cooking[0]+'분');
+      return '<div class="d-tile'+(it.low?' warn':'')+'"><div><div class="d-tname">공기밥</div>'+(subParts.length?'<div class="d-tsub">'+esc(subParts.join(' · '))+'</div>':'')+'</div><div class="d-tval">'+esc(p)+'</div></div>';
     }
     const v=it.started?(it.remain+(it.unit||'인분')):'시작 전';
-    return '<div class="d-row"><span>'+esc(it.name)+'</span><span class="d-val'+(it.low?' warn':'')+'">'+esc(v)+'</span></div>';
+    return '<div class="d-tile'+(it.low?' warn':'')+'"><div><div class="d-tname">'+esc(it.name)+'</div></div><div class="d-tval">'+esc(v)+'</div></div>';
   }).join('');
-  const cookerRow=dash.cooker?'<div class="d-row"><span>취사밥솥</span><span class="d-val">'+esc(dash.cooker)+'</span></div>':'';
-  const col2='<div class="d-card"><div class="d-hdr"><span>국 · 밥 현황</span></div>'+soupRows+cookerRow+'</div>';
+  const col2='<div class="d-card"><div class="d-hdr"><span>국 · 공기밥 잔량</span></div><div class="d-stack">'+soupRows+'</div></div>';
 
-  const wth=dash.weather?(esc(dash.weather)+(dash.weatherTemp?' · '+esc(dash.weatherTemp):'')):'날씨 불러오는 중';
-  const tofu=dash.tofuTemp?(esc(dash.tofuTemp)+'°C'):'--';
-  const backBtn=isNight?'<button id="backNight" type="button" style="background:var(--elev);border:1px solid var(--border);color:#CBD5E1;border-radius:8px;padding:3px 10px;font-size:12px;font-weight:700;cursor:pointer">야간 시계</button>':'';
+  const wth=dash.weather?esc(dash.weather):'날씨 불러오는 중';
+  const wtmp=dash.weatherTemp?esc(dash.weatherTemp):'';
+  const tofu=dash.tofuTemp?(esc(dash.tofuTemp)+'°'):'--';
+  const backBtn=isNight?'<button id="backNight" type="button" style="background:var(--elev);border:1px solid var(--border);color:#CBD5E1;border-radius:8px;padding:4px 12px;font-size:13px;font-weight:700;cursor:pointer">야간 시계</button>':'';
   const col3='<div class="d-card"><div class="d-hdr"><span>매장 · 내일 날씨</span>'+backBtn+'</div>'+
-    '<div class="d-row"><span>오늘 누적</span><span class="d-val">초당 '+(st.chodang||0)+' · 짬뽕 '+(st.jjamppong||0)+' · 제육 '+(st.jeyuk||0)+'</span></div>'+
-    '<div class="d-row"><span>실시간 매출</span><span class="d-val">'+esc(man)+'</span></div>'+
-    '<div class="d-row"><span>초당순두부 온도</span><span class="d-val">'+tofu+'</span></div>'+
-    '<div style="margin-top:auto;padding-top:8px;border-top:1px solid var(--border-soft)"><div style="font-size:13px;color:#94A3B8;font-weight:700">내일 날씨</div><div class="d-wth">'+wth+'</div></div>'+
+    '<div class="d-kpi2">'+
+      '<div class="d-kbox"><div class="d-klbl">실시간 매출</div><div class="d-knum">'+esc(man)+'</div></div>'+
+      '<div class="d-kbox"><div class="d-klbl">초당두부 온도</div><div class="d-knum sky">'+tofu+'</div></div>'+
+    '</div>'+
+    '<div class="d-cnt3">'+
+      '<div class="d-cbox"><div class="d-clbl">초당</div><div class="d-cnum">'+(st.chodang||0)+'</div></div>'+
+      '<div class="d-cbox"><div class="d-clbl">짬뽕</div><div class="d-cnum">'+(st.jjamppong||0)+'</div></div>'+
+      '<div class="d-cbox"><div class="d-clbl">제육</div><div class="d-cnum">'+(st.jeyuk||0)+'</div></div>'+
+    '</div>'+
+    '<div class="d-wbox"><div><div class="d-klbl" style="color:#93C5FD">내일 날씨</div><div class="d-wth">'+wth+'</div></div>'+(wtmp?'<div class="d-wtmp">'+wtmp+'</div>':'')+'</div>'+
     '</div>';
 
   return '<div class="dash-wrap">'+col1+col2+col3+'</div>';
