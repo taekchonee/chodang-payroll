@@ -2,7 +2,7 @@
   "_설명": "서빙 표시 앱(포스기)과 주방 화면이 몇 분마다 읽어 가는 설정. 고치면 설치 없이 반영됩니다(앱 안에도 기본값으로 들어감).",
   "serveCheckMin": 1,
   "autoServeMin": 3,
-  "announceMergeSec": 1.5,
+  "announceMergeSec": 0.7,
   "amberMin": 5,
   "redMin": 10,
   "extra": [
@@ -58,6 +58,13 @@
   "batchFormat": "{name} {n}개 추가",
   "batchNames": {
     "제육불고기": "제육"
+  },
+  "menuShorts": {
+    "한우미역국": "한미",
+    "전복미역국": "전미",
+    "황태해장국": "황태",
+    "열무비빔국수": "열무",
+    "손두부김치": "손두부김치"
   },
   "_방송문구": "phrases: new=신규주문, change=메뉴 빠짐(메뉴변경), add=추가주문({table} 테이블 번호, {items} 추가 메뉴·수량), void=전체취소, move=테이블이동(빈 칸이면 말 안 함). batchFormat/batchNames: 묶음 조리 안내",
   "rice": {

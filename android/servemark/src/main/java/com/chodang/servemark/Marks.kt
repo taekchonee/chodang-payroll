@@ -52,6 +52,16 @@ class Marks(context: Context) {
         get() = prefs.getBoolean("diag", false)
         set(v) { prefs.edit().putBoolean("diag", v).apply() }
 
+    /** 신규주문 방송 시 메뉴 첫 글자 반복 읽기 여부 (기본 끔) */
+    var announceMenu: Boolean
+        get() = prefs.getBoolean("announce_menu", false)
+        set(v) { prefs.edit().putBoolean("announce_menu", v).apply() }
+
+    /** 앱에서 직접 수정한 메뉴 축약어 JSON (비어 있으면 settings.json 기본값 사용) */
+    var menuShortsJson: String
+        get() = prefs.getString("menu_shorts", "") ?: ""
+        set(v) { prefs.edit().putString("menu_shorts", v).apply() }
+
     /** 이지포스 패키지 이름 (비어 있으면 자동으로 찾음) */
     var targetPackage: String
         get() = prefs.getString("target", "") ?: ""

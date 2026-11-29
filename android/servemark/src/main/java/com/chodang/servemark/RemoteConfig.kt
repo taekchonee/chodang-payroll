@@ -40,8 +40,15 @@ object RemoteConfig {
     /** 묶음 조리 안내: "{name} {n}개 추가", name 은 줄임말 */
     @Volatile private var batchFormat = "{name} {n}개 추가"
     @Volatile private var batchNames = mapOf("제육불고기" to "제육")
+    @Volatile private var menuShorts = mapOf("한우미역국" to "한미", "전복미역국" to "전미", "황태해장국" to "황태", "열무비빔국수" to "열무", "손두부김치" to "손두부김치")
     fun phrase(key: String) = phrases[key].orEmpty()
     fun batchPhrase(item: String, n: Int) = batchFormat.replace("{name}", batchNames[item] ?: item).replace("{n}", n.toString())
+    fun menuShort(name: String, custom: Map<String, String> = emptyMap()): String {
+        val merged = LinkedHashMap(menuShorts).apply { putAll(custom) }
+        return merged.entries.firstOrNull { name.contains(it.key) }?.value
+            ?: name.trim().firstOrNull()?.toString().orEmpty()
+    }
+    fun defaultMenuShorts(): Map<String, String> = LinkedHashMap(menuShorts)
     @Volatile var status = "앱 기본값"; private set
 
     @Volatile private var html: ByteArray? = null
@@ -119,6 +126,7 @@ object RemoteConfig {
         fun map(k: String, d: Map<String, String>) = j.optJSONObject(k)?.let { o -> o.keys().asSequence().associateWith { o.getString(it) } } ?: d
         phrases = map("phrases", phrases)
         batchNames = map("batchNames", batchNames)
+        menuShorts = map("menuShorts", menuShorts)
         batchFormat = j.optString("batchFormat", batchFormat)
         j.optJSONObject("busy")?.let { b ->
             fun strList(k: String, d: List<String>) = b.optJSONArray(k)?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: d

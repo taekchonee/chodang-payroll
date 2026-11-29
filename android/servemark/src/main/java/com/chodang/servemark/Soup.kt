@@ -217,6 +217,24 @@ class Soup(context: Context) {
         return true
     }
 
+    /** 스마트 플러그 보온 전환 시: 짓는 중인 밥 1솥을 즉시 완료 처리 (이미 끝났으면 false) */
+    @Synchronized fun finishRiceCook(): Boolean {
+        val now = System.currentTimeMillis()
+        ensureRiceDay(now)
+        if (!started(RICE)) return false
+        val c = cooking()
+        if (c.isEmpty()) return false
+        snapshot(RICE)
+        c.removeAt(0)
+        val a = riceAmts().filter { it > 0.001 }.toMutableList()
+        a += rice().perPot.toDouble()
+        prefs.edit().putString("rice_cook", JSONArray(c).toString()).apply()
+        saveRice(a)
+        Diag.add("공기밥 취사 완료(플러그) → ${a.sum().roundToInt()}공기 남음")
+        checkRice(now)
+        return true
+    }
+
     /** 직원이 실제로 보고 고침: i 번째 바트/솥을 pct% 로 */
     @Synchronized fun set(key: String, i: Int, pct: Int): Boolean {
         if (!started(key) || pct !in 0..100) return false

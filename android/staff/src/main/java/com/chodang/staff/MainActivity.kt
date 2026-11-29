@@ -56,6 +56,7 @@ class MainActivity : Activity() {
     private lateinit var soupBox: LinearLayout
     private lateinit var voiceText: TextView
     private lateinit var rateText: TextView
+    private lateinit var menuCheck: CheckBox
     private var tab = 0            // 0 주방, 1 방송
     private var showingSettings = false
     private var lastSoup = ""
@@ -136,6 +137,13 @@ class MainActivity : Activity() {
         settingsView.visibility = if (on) View.VISIBLE else View.GONE
         tabs.visibility = if (on) View.GONE else View.VISIBLE
         showTab()
+        if (on && prefs.host.isNotEmpty()) {
+            val host = prefs.host
+            thread {
+                val cur = runCatching { JSONObject(http("GET", "http://$host:${AlertService.PORT}/api/announce/menu")).optBoolean("on") }.getOrNull()
+                if (cur != null) handler.post { menuCheck.isChecked = cur }
+            }
+        }
     }
 
     /** 처음 설치했거나, 알림 허용·배터리 '제한 없음'이 빠졌을 때 */
@@ -457,6 +465,26 @@ class MainActivity : Activity() {
         ))
         col.addView(text("삼성 폰: 배터리 → '제한 없음'으로 해야 화면이 꺼져도 계속 받습니다. '사용하지 않는 앱 절전' 목록에 있으면 빼 주세요.", 13f).apply { setPadding(0, dp(6), 0, 0) })
 
+        col.addView(section("주방 방송 옵션"))
+        menuCheck = CheckBox(this).apply {
+            text = "신규주문 때 메뉴 축약 읽기 (예: 초, 초, 한미)"
+            textSize = 15f
+            setOnClickListener {
+                val on = isChecked
+                val host = prefs.host
+                if (host.isEmpty()) { isChecked = !on; return@setOnClickListener toast("포스기와 연결된 뒤에 바꿀 수 있습니다") }
+                thread {
+                    val ok = runCatching { JSONObject(http("POST", "http://$host:${AlertService.PORT}/api/announce/menu?on=${if (on) 1 else 0}")).optBoolean("ok") }.getOrDefault(false)
+                    handler.post {
+                        if (!ok) { isChecked = !on; toast("변경 실패") }
+                        else toast(if (on) "신규주문 메뉴 읽기 켜짐" else "신규주문 메뉴 읽기 꺼짐")
+                    }
+                }
+            }
+        }
+        col.addView(menuCheck)
+        col.addView(button("메뉴 축약어 설정") { editMenuShorts() })
+
         col.addView(section("목소리"))
         voiceText = text("", 15f)
         col.addView(voiceText)
@@ -630,6 +658,51 @@ class MainActivity : Activity() {
         }
     }
     private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_LONG).show()
+
+    private fun editMenuShorts() {
+        val host = prefs.host
+        if (host.isEmpty()) return toast("포스기와 연결된 뒤에 바꿀 수 있습니다")
+        thread {
+            val res = runCatching { JSONObject(http("GET", "http://$host:${AlertService.PORT}/api/announce/shorts")).optJSONObject("shorts") }.getOrNull()
+            handler.post {
+                if (res == null) return@post toast("포스기에서 축약어를 불러오지 못했습니다")
+                val defaults = linkedMapOf(
+                    "초당순두부" to "초", "짬뽕순두부" to "짬", "제육불고기" to "제",
+                    "한우미역국" to "한미", "전복미역국" to "전미", "황태해장국" to "황태",
+                    "열무비빔국수" to "열무", "손두부김치" to "손두부김치"
+                )
+                res.keys().forEach { k -> defaults[k] = res.optString(k, defaults[k] ?: "") }
+                val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(10), dp(20), dp(10)) }
+                val edits = linkedMapOf<String, EditText>()
+                defaults.forEach { (menu, shortVal) ->
+                    val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(4), 0, dp(4)) }
+                    r.addView(text(menu, 15f), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    val ed = EditText(this).apply { setText(shortVal); textSize = 15f; setSingleLine(true) }
+                    edits[menu] = ed
+                    r.addView(ed, LinearLayout.LayoutParams(dp(120), ViewGroup.LayoutParams.WRAP_CONTENT))
+                    box.addView(r)
+                }
+                AlertDialog.Builder(this)
+                    .setTitle("메뉴 축약어 설정")
+                    .setView(ScrollView(this).apply { addView(box) })
+                    .setPositiveButton("저장") { _, _ ->
+                        val out = JSONObject()
+                        edits.forEach { (k, ed) ->
+                            val v = ed.text.toString().trim()
+                            if (v.isNotEmpty()) out.put(k, v)
+                        }
+                        thread {
+                            val ok = runCatching {
+                                JSONObject(http("POST", "http://$host:${AlertService.PORT}/api/announce/shorts?data=" + URLEncoder.encode(out.toString(), "UTF-8"))).optBoolean("ok")
+                            }.getOrDefault(false)
+                            handler.post { toast(if (ok) "축약어가 저장되었습니다" else "저장 실패") }
+                        }
+                    }
+                    .setNegativeButton("취소", null)
+                    .show()
+            }
+        }
+    }
 }
 
 /** 폰을 켜거나 앱이 업데이트되면 다시 시작 */

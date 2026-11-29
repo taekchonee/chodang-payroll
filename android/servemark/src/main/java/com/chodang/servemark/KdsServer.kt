@@ -21,13 +21,15 @@ import kotlin.concurrent.thread
  *  POST /api/say?text= → 직접 방송 (홈미니 + 직원 폰)
  *  GET  /api/soup      → 국·공기밥 남은 양
  *  POST /api/soup/open?key= → 국 조리완료(+1배치) / key=rice 면 새로 지음(40분 뒤 +1솥)
+ *  POST /api/soup/rice_done → 스마트 플러그 보온 전환 시 짓는 중인 밥 1솥 즉시 완료
  *  POST /api/soup/undo?key= → 방금 누른 것 되돌리기 (15초 안)
  *  POST /api/rice/start?pots= → 아침 시작 밥 솥 수
  *  POST /api/soup/set?key=&i=&pct= → 직원이 바트/솥 남은 % 를 고침
  *  GET  /api/busy      → 포스 혼잡 상태 (5분/10분 그릇 수)
+ *  GET/POST /api/announce/menu → 신규주문 메뉴 첫 글자 읽기 토글
  *  POST /api/log?app=&msg= → 다른 앱(간판·주방·알림) 원격 로그 접수
  */
-class KdsServer(context: Context, private val kitchen: Kitchen, private val announcer: Announcer, private val soup: Soup, private val busy: BusyMonitor, private val onChange: () -> Unit) {
+class KdsServer(context: Context, private val kitchen: Kitchen, private val announcer: Announcer, private val soup: Soup, private val busy: BusyMonitor, private val getMenu: () -> Boolean, private val setMenu: (Boolean) -> Unit, private val getShorts: () -> String, private val setShorts: (String) -> Boolean, private val onChange: () -> Unit) {
 
     companion object { const val PORT = 8080 }
 
@@ -107,6 +109,10 @@ class KdsServer(context: Context, private val kitchen: Kitchen, private val anno
                 val ok = q("key")?.let { soup.open(it) } ?: false
                 send(sock, 200, "application/json; charset=utf-8", soup.json().replaceFirst("{", "{\"ok\":$ok,").toByteArray())
             }
+            method == "POST" && path == "/api/soup/rice_done" -> {
+                val ok = soup.finishRiceCook()
+                send(sock, 200, "application/json; charset=utf-8", soup.json().replaceFirst("{", "{\"ok\":$ok,").toByteArray())
+            }
             method == "POST" && path == "/api/soup/undo" -> {
                 val ok = q("key")?.let { soup.undo(it) } ?: false
                 send(sock, 200, "application/json; charset=utf-8", soup.json().replaceFirst("{", "{\"ok\":$ok,").toByteArray())
@@ -129,6 +135,24 @@ class KdsServer(context: Context, private val kitchen: Kitchen, private val anno
                 val to = q("to") ?: "both"   // both / mini / phones
                 if (t.isNotEmpty()) announcer.say(t, mini = to != "phones", phones = to != "mini")
                 send(sock, 200, "application/json", "{\"ok\":${t.isNotEmpty()}}".toByteArray())
+            }
+            path == "/api/announce/menu" -> {
+                if (method == "POST") {
+                    val v = q("on")
+                    val next = when (v) { "1", "true" -> true; "0", "false" -> false; else -> !getMenu() }
+                    main.post { setMenu(next) }
+                    send(sock, 200, "application/json", "{\"ok\":true,\"on\":$next}".toByteArray())
+                } else {
+                    send(sock, 200, "application/json", "{\"on\":${getMenu()}}".toByteArray())
+                }
+            }
+            path == "/api/announce/shorts" -> {
+                if (method == "POST") {
+                    val ok = q("data")?.let { setShorts(it) } ?: false
+                    send(sock, 200, "application/json; charset=utf-8", "{\"ok\":$ok,\"shorts\":${getShorts()}}".toByteArray())
+                } else {
+                    send(sock, 200, "application/json; charset=utf-8", "{\"shorts\":${getShorts()}}".toByteArray())
+                }
             }
             else -> send(sock, 404, "text/plain", "not found".toByteArray())
         }

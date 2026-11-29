@@ -25,6 +25,7 @@ class MainActivity : Activity() {
     private lateinit var log: TextView
     private lateinit var diagButton: TextView
     private lateinit var announceButton: TextView
+    private lateinit var menuButton: TextView
     private val handler = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
         override fun run() { refresh(); handler.postDelayed(this, 1500) }
@@ -68,6 +69,11 @@ class MainActivity : Activity() {
             s.announcer.enabled = !s.announcer.enabled
         }
         row1.addView(announceButton)
+        menuButton = button("") {
+            marks.announceMenu = !marks.announceMenu
+            Diag.add("신규주문 메뉴 읽기: ${if (marks.announceMenu) "켬" else "끔"}")
+        }
+        row1.addView(menuButton)
         row1.addView(button("앱 업데이트") { runUpdate() })
         row1.addView(button("표시 모두 지우기") { marks.clear(); ServeService.instance?.refresh() })
         col.addView(row1)
@@ -92,6 +98,7 @@ class MainActivity : Activity() {
             else "● 꺼짐 — '접근성 설정 열기'에서 '서빙 표시'를 켜 주세요"
         status.setTextColor(Color.parseColor(if (on) "#15803D" else "#C62828"))
         announceButton.text = if (ServeService.instance?.announcer?.enabled != false) "주방 방송 끄기" else "주방 방송 켜기"
+        menuButton.text = if (marks.announceMenu) "메뉴 읽기: 켬" else "메뉴 읽기: 끔"
         diagButton.text = if (marks.diagOverlay) "진단 표시 끄기" else "진단 표시 켜기"
         info.text = buildString {
             append("앱 버전: ").append(Updater(this@MainActivity, "serve-mark.apk").currentCode()).append("  ·  설정: ").append(RemoteConfig.status).append('\n')

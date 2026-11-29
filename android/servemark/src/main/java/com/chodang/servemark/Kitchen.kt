@@ -65,6 +65,10 @@ class Kitchen(context: Context) {
     /** 주방 방송 연결 (테이블, 문장 조각) / (전체 문장) */
     /** 주방 방송 연결: 짧은 이벤트 문구 하나씩 (예: "신규주문", "제육 2개 추가") */
     var announce: ((String) -> Unit)? = null
+    /** 신규주문 시 메뉴 첫 글자 반복 읽기 여부 */
+    var announceMenu: () -> Boolean = { false }
+    /** 메뉴 이름 → 방송할 축약어 */
+    var menuShort: (String) -> String = { RemoteConfig.menuShort(it) }
     private fun ev(key: String) { RemoteConfig.phrase(key).takeIf { it.isNotBlank() }?.let { announce?.invoke(it) } }
 
     /** 묶음 조리 메뉴가 다른 테이블에서 이미 조리 대기 중이면 "제육 n개 추가" */
@@ -102,6 +106,13 @@ class Kitchen(context: Context) {
         if (needsCooking(items)) {
             tickets += Ticket(nextId++, table, LinkedHashMap(items), "new", now)
             ev("new")
+            if (announceMenu()) {
+                val chars = items.filterKeys { forKitchen(it) }.entries.flatMap { (name, q) ->
+                    val ch = menuShort(name)
+                    if (ch.isEmpty() || q <= 0) emptyList() else List(minOf(q, 10)) { ch }
+                }
+                if (chars.isNotEmpty()) announce?.invoke(chars.joinToString(", "))
+            }
             batchCheck(table, items)
         }
         save()

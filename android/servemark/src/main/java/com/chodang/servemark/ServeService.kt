@@ -77,9 +77,26 @@ class ServeService : AccessibilityService() {
         kitchen = Kitchen(this)
         announcer = Announcer(this)
         kitchen.announce = { announcer.event(it) }
+        kitchen.announceMenu = { marks.announceMenu }
+        kitchen.menuShort = { name -> RemoteConfig.menuShort(name, customShorts()) }
         soup = Soup(this).also { it.announce = { t -> announcer.event(t) } }
         busy = BusyMonitor()
-        kds = KdsServer(this, kitchen, announcer, soup, busy) { overlay?.invalidate() }.also { it.start() }
+        kds = KdsServer(this, kitchen, announcer, soup, busy,
+            getMenu = { marks.announceMenu },
+            setMenu = { on -> marks.announceMenu = on; Diag.add("신규주문 메뉴 읽기: ${if (on) "켬" else "끔"}") },
+            getShorts = {
+                val m = LinkedHashMap(RemoteConfig.defaultMenuShorts()).apply { putAll(customShorts()) }
+                org.json.JSONObject(m as Map<*, *>).toString()
+            },
+            setShorts = { raw ->
+                runCatching {
+                    val o = org.json.JSONObject(raw)
+                    marks.menuShortsJson = o.toString()
+                    Diag.add("메뉴 축약어 저장 (${o.length()}개)")
+                    true
+                }.getOrDefault(false)
+            }
+        ) { overlay?.invalidate() }.also { it.start() }
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         serviceInfo = serviceInfo.apply {
             eventTypes = AccessibilityEvent.TYPES_ALL_MASK
@@ -91,6 +108,12 @@ class ServeService : AccessibilityService() {
         Diag.add("서비스 시작")
         handler.post(ticker)
     }
+
+    private fun customShorts(): Map<String, String> = runCatching {
+        val raw = marks.menuShortsJson
+        if (raw.isBlank()) emptyMap()
+        else org.json.JSONObject(raw).let { o -> o.keys().asSequence().associateWith { o.getString(it) } }
+    }.getOrDefault(emptyMap())
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
@@ -271,7 +294,7 @@ class ServeService : AccessibilityService() {
         return m
     }
 
-    /** 방금 비워진 테이블: 몇 초 기다려 '이동'인지 '취소'인지 '결제'인지 가립니다. */
+    /** 방금 비워진 테이블: 결제/취소 신호(300ms)가 정리될 때까지만 1.5초 대기 후 처리합니다. */
     private data class Gone(val items: Map<String, Int>, val at: Long)
     private val gone = mutableMapOf<String, Gone>()
     @Volatile private var cancelPromptAt = 0L
@@ -344,18 +367,6 @@ class ServeService : AccessibilityService() {
             if (t.label.startsWith("포장") || !t.occupied) return@forEach
             val amount = amountOf(t)
             val items = itemsOf(t)
-            // 2) 새로 주문이 보인 테이블이 방금 비워진 테이블과 메뉴가 같으면 → 테이블 이동
-            if (marks.orderSince(t.label) == 0L && !kitchen.knownTable(t.label) && items.isNotEmpty()) {
-                val from = gone.entries.firstOrNull { (_, g) -> g.items == items }?.key
-                if (from != null) {
-                    gone.remove(from)
-                    kitchen.move(from, t.label)
-                    marks.move(from, t.label)
-                    soup.move(from, t.label)
-                    Diag.add("테이블 이동: $from → ${t.label}")
-                    return@forEach
-                }
-            }
             // 다시 주문이 생긴 테이블은 '비워짐' 기록을 먼저 정리
             gone[t.label]?.let { finishGone(t.label, it) }
             soup.observe(t.label, items)
@@ -375,9 +386,9 @@ class ServeService : AccessibilityService() {
                 marks.setAmount(t.label, amount)  // 일부 취소
             }
         }
-        // 3) 6초 지나도 이동으로 이어지지 않은 비워진 테이블 → 취소/결제로 정리
+        // 2) 1.5초 지나면(신호 확인 완료) 취소/결제로 정리
         gone.entries.toList().forEach { (table, g) ->
-            if (now - g.at > 6_000 && byLabel[table]?.occupied != true) finishGone(table, g)
+            if (now - g.at > 1_500 && byLabel[table]?.occupied != true) finishGone(table, g)
         }
         // 조리완료 후 3분이 지나도 서빙완료가 안 되면 자동으로 서빙완료 처리 (순서 줄이 막히지 않게)
         visibleTables.forEach { t ->
@@ -403,10 +414,21 @@ class ServeService : AccessibilityService() {
 
     private var saleButton: TextView? = null
     private var saleTable: String? = null
+    private var loggedSaleList = false
     private val saleTableText = Regex("(테이블|포장)\\s*/\\s*(\\d+)")
 
     private fun updateSaleButton(root: AccessibilityNodeInfo) {
         if (!lastWindowClass.endsWith("EasySale")) return hideSaleButton()
+        if (!loggedSaleList) {
+            root.findAccessibilityNodeInfosByViewId("${marks.targetPackage}:id/lvEasyList").firstOrNull()?.let { lv ->
+                val sample = mutableListOf<String>()
+                collectTexts(lv, sample, 0)
+                if (sample.isNotEmpty()) {
+                    loggedSaleList = true
+                    Diag.add("주문목록샘플: " + sample.take(15).joinToString(" | "))
+                }
+            }
+        }
         fun exact(t: String) = root.findAccessibilityNodeInfosByText(t)
             .firstOrNull { it.text?.toString()?.trim() == t && it.isVisibleToUser }
         val discount = exact("할인")
