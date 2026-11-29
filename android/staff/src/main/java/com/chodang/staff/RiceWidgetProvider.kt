@@ -10,8 +10,11 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -26,14 +29,11 @@ import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 /**
- * 홈 화면 공기밥 잔량 위젯.
- * 저장된 포스기 주소(또는 와이파이 서브넷 검색)로 `/api/soup`을 읽어 위젯 UI와 밥솥 그림을 갱신한다.
+ * 홈 화면 공기밥 잔량 위젯 (One UI / iOS 플래그십 스타일 20dp 라운드 카드).
+ * 저장된 포스기 주소(또는 LTE 외부 주소)로 `/api/soup`을 읽어 위젯 UI와 고해상도 미니 밥솥 그래픽을 갱신한다.
  */
 class RiceWidgetProvider : AppWidgetProvider() {
 
@@ -81,7 +81,7 @@ class RiceWidgetProvider : AppWidgetProvider() {
             if (ids.isEmpty()) return
             for (id in ids) {
                 val loading = RemoteViews(ctx.packageName, R.layout.widget_rice).apply {
-                    setTextViewText(R.id.widget_sub, "확인 중...")
+                    setTextViewText(R.id.widget_sub, "업데이트 중...")
                 }
                 bindActions(ctx, loading)
                 mgr.partiallyUpdateAppWidget(id, loading)
@@ -183,54 +183,56 @@ class RiceWidgetProvider : AppWidgetProvider() {
 
         if (state == null) {
             views.setInt(R.id.widget_root, "setBackgroundResource", R.drawable.widget_bg_offline)
-            views.setTextColor(R.id.widget_title, Color.parseColor("#6B7280"))
+            views.setTextColor(R.id.widget_title, Color.parseColor("#64748B"))
             views.setViewVisibility(R.id.widget_badge, View.GONE)
-            views.setTextViewText(R.id.widget_remain, "연결 안 됨")
-            views.setTextViewTextSize(R.id.widget_remain, TypedValue.COMPLEX_UNIT_SP, 17f)
-            views.setTextColor(R.id.widget_remain, Color.parseColor("#6B7280"))
-            views.setTextViewText(R.id.widget_sub, if (compact) "연결 확인" else "와이파이·LTE 확인 · ↻ 새로고침")
-            views.setTextColor(R.id.widget_sub, Color.parseColor("#6B7280"))
+            views.setTextViewText(R.id.widget_remain, "연결 대기")
+            views.setTextViewTextSize(R.id.widget_remain, TypedValue.COMPLEX_UNIT_SP, 16.5f)
+            views.setTextColor(R.id.widget_remain, Color.parseColor("#475569"))
+            views.setTextViewText(R.id.widget_sub, if (compact) "연결 확인" else "Wi-Fi·LTE 확인 · 새로고침")
+            views.setTextColor(R.id.widget_sub, Color.parseColor("#94A3B8"))
             views.setViewVisibility(R.id.widget_pots_img, View.GONE)
             return views
         }
 
         if (!state.ready) {
             views.setInt(R.id.widget_root, "setBackgroundResource", R.drawable.widget_bg_warn)
-            views.setTextColor(R.id.widget_title, Color.parseColor("#6B7280"))
+            views.setTextColor(R.id.widget_title, Color.parseColor("#64748B"))
             views.setViewVisibility(R.id.widget_badge, View.GONE)
             views.setTextViewText(R.id.widget_remain, "설정 필요")
-            views.setTextViewTextSize(R.id.widget_remain, TypedValue.COMPLEX_UNIT_SP, 18f)
+            views.setTextViewTextSize(R.id.widget_remain, TypedValue.COMPLEX_UNIT_SP, 17f)
             views.setTextColor(R.id.widget_remain, Color.parseColor("#B45309"))
             views.setTextViewText(R.id.widget_sub, "앱에서 설정을 확인해 주세요")
-            views.setTextColor(R.id.widget_sub, Color.parseColor("#6B7280"))
+            views.setTextColor(R.id.widget_sub, Color.parseColor("#64748B"))
             views.setViewVisibility(R.id.widget_pots_img, View.GONE)
             return views
         }
 
         if (!state.started) {
             views.setInt(R.id.widget_root, "setBackgroundResource", R.drawable.widget_bg_warn)
-            views.setTextColor(R.id.widget_title, Color.parseColor("#6B7280"))
+            views.setTextColor(R.id.widget_title, Color.parseColor("#64748B"))
             views.setViewVisibility(R.id.widget_badge, View.GONE)
-            views.setTextViewText(R.id.widget_remain, "시작 전")
-            views.setTextViewTextSize(R.id.widget_remain, TypedValue.COMPLEX_UNIT_SP, 18f)
+            views.setTextViewText(R.id.widget_remain, "수량 설정 전")
+            views.setTextViewTextSize(R.id.widget_remain, TypedValue.COMPLEX_UNIT_SP, 17f)
             views.setTextColor(R.id.widget_remain, Color.parseColor("#B45309"))
-            views.setTextViewText(R.id.widget_sub, if (compact) "앱에서 솥 수 맞춤" else "앱에서 솥 수를 맞춰 주세요")
-            views.setTextColor(R.id.widget_sub, Color.parseColor("#6B7280"))
+            views.setTextViewText(R.id.widget_sub, if (compact) "앱에서 수량 맞춤" else "앱에서 오늘 밥 수량을 맞춰 주세요")
+            views.setTextColor(R.id.widget_sub, Color.parseColor("#64748B"))
             views.setViewVisibility(R.id.widget_pots_img, View.GONE)
             return views
         }
 
         val timeStr = SimpleDateFormat("HH:mm", Locale.KOREA).format(Date())
         val firstCook = state.pots.firstOrNull { it.cookingMin != null }?.cookingMin
+        val remainSp = if (compact) 17.5f else 19.5f
 
         if (state.low) {
             views.setInt(R.id.widget_root, "setBackgroundResource", R.drawable.widget_bg_low)
-            views.setTextColor(R.id.widget_title, Color.parseColor("#DC2626"))
+            views.setTextColor(R.id.widget_title, Color.parseColor("#B91C1C"))
             views.setViewVisibility(R.id.widget_badge, View.VISIBLE)
-            views.setTextViewText(R.id.widget_badge, if (compact) " · 지으세요" else " · 밥 지으세요")
-            views.setTextColor(R.id.widget_badge, Color.parseColor("#DC2626"))
+            views.setInt(R.id.widget_badge, "setBackgroundResource", R.drawable.widget_badge_low)
+            views.setTextViewText(R.id.widget_badge, if (compact) "지으세요" else "밥 지으세요")
+            views.setTextColor(R.id.widget_badge, Color.parseColor("#B91C1C"))
             views.setTextViewText(R.id.widget_remain, "약 ${state.remain}공기")
-            views.setTextViewTextSize(R.id.widget_remain, TypedValue.COMPLEX_UNIT_SP, 22f)
+            views.setTextViewTextSize(R.id.widget_remain, TypedValue.COMPLEX_UNIT_SP, remainSp)
             views.setTextColor(R.id.widget_remain, Color.parseColor("#DC2626"))
             val sub = if (firstCook != null) {
                 "짓는 중 ${firstCook}분 · $timeStr"
@@ -241,19 +243,20 @@ class RiceWidgetProvider : AppWidgetProvider() {
             views.setTextColor(R.id.widget_sub, Color.parseColor("#991B1B"))
         } else {
             views.setInt(R.id.widget_root, "setBackgroundResource", R.drawable.widget_bg_normal)
-            views.setTextColor(R.id.widget_title, Color.parseColor("#6B7280"))
+            views.setTextColor(R.id.widget_title, Color.parseColor("#64748B"))
             if (firstCook != null) {
                 views.setViewVisibility(R.id.widget_badge, View.VISIBLE)
-                views.setTextViewText(R.id.widget_badge, if (compact) " · ${firstCook}분" else " · 짓는 중 ${firstCook}분")
+                views.setInt(R.id.widget_badge, "setBackgroundResource", R.drawable.widget_badge_cook)
+                views.setTextViewText(R.id.widget_badge, if (compact) "${firstCook}분" else "짓는 중 ${firstCook}분")
                 views.setTextColor(R.id.widget_badge, Color.parseColor("#B45309"))
             } else {
                 views.setViewVisibility(R.id.widget_badge, View.GONE)
             }
             views.setTextViewText(R.id.widget_remain, "약 ${state.remain}공기")
-            views.setTextViewTextSize(R.id.widget_remain, TypedValue.COMPLEX_UNIT_SP, 22f)
-            views.setTextColor(R.id.widget_remain, Color.parseColor("#111827"))
+            views.setTextViewTextSize(R.id.widget_remain, TypedValue.COMPLEX_UNIT_SP, remainSp)
+            views.setTextColor(R.id.widget_remain, Color.parseColor("#0F172A"))
             views.setTextViewText(R.id.widget_sub, "${"%.1f".format(Locale.US, state.potsNow)}솥 · $timeStr")
-            views.setTextColor(R.id.widget_sub, Color.parseColor("#6B7280"))
+            views.setTextColor(R.id.widget_sub, Color.parseColor("#64748B"))
         }
 
         val shownPots = state.pots.take(3)
@@ -283,81 +286,113 @@ class RiceWidgetProvider : AppWidgetProvider() {
         views.setOnClickPendingIntent(R.id.widget_refresh_btn, refreshPending)
     }
 
-    /** VesselView.pot() 스타일에 맞춘 위젯용 밥솥 비트맵 생성 (최대 3개, 높이 44dp) */
+    /** 고해상도 미니 밥솥 그래픽 비트맵 생성 (최대 3개, 2x 슈퍼샘플링 + 그라데이션 밥 채움) */
     private fun renderPotsBitmap(ctx: Context, pots: List<PotDraw>): Bitmap {
-        val d = ctx.resources.displayMetrics.density
-        val hPx = (44 * d).toInt().coerceAtLeast(1)
-        val topPad = 6 * d
+        val d = ctx.resources.displayMetrics.density.coerceIn(1.5f, 3.5f) * 1.35f
+        val hPx = (38 * d).toInt().coerceAtLeast(1)
+        val topPad = 5.5f * d
         val potH = hPx - topPad - 2 * d
-        val potW = 38 * d
-        val gap = 6 * d
+        val potW = 34 * d
+        val gap = 5 * d
         val totalW = (pots.size * potW + (pots.size - 1) * gap + 4 * d).toInt().coerceAtLeast(1)
 
         val bmp = Bitmap.createBitmap(totalW, hPx, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
 
         val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2 * d }
-        val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.6f * d }
+        val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.CENTER
             typeface = Typeface.DEFAULT_BOLD
         }
-        val halo = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textAlign = Paint.Align.CENTER
-            typeface = Typeface.DEFAULT_BOLD
-            style = Paint.Style.STROKE
-            strokeWidth = 3 * d
-            color = Color.WHITE
-            strokeJoin = Paint.Join.ROUND
-        }
-        val dash = DashPathEffect(floatArrayOf(4 * d, 3 * d), 0f)
+        val dash = DashPathEffect(floatArrayOf(3.5f * d, 2.5f * d), 0f)
 
         var x = 2 * d
-        for (p in pots) {
+        pots.forEachIndexed { idx, p ->
             val cook = p.cookingMin != null
-            val body = RectF(x + 2 * d, topPad + 3 * d, x + potW - 2 * d, topPad + potH)
+            val active = idx == 0 && !cook
+            val body = RectF(x + 1.5f * d, topPad + 2.5f * d, x + potW - 1.5f * d, topPad + potH)
+            val corner = 8 * d
+
+            // 내부 베이스
+            fill.shader = null
+            fill.color = if (cook) Color.parseColor("#FFFBEB") else Color.parseColor("#F8FAFC")
+            c.drawRoundRect(body, corner, corner, fill)
+
+            // 밥 채움 그라데이션
             val ratio = p.pct.coerceIn(0, 100) / 100f
             if (!cook && ratio > 0f) {
-                val fy = body.bottom - (body.height() - 3 * d) * ratio
+                val fy = body.bottom - (body.height() - 2.5f * d) * ratio
+                val clipPath = Path().apply { addRoundRect(body, corner, corner, Path.Direction.CW) }
                 c.save()
-                c.clipRect(body.left, fy, body.right, body.bottom)
-                fill.color = Color.parseColor("#F3EBD3")
-                c.drawRoundRect(body, 8 * d, 8 * d, fill)
+                c.clipPath(clipPath)
+                fill.shader = LinearGradient(
+                    body.left, fy, body.left, body.bottom,
+                    Color.parseColor("#FDF8E7"),
+                    Color.parseColor("#E5D5AE"),
+                    Shader.TileMode.CLAMP
+                )
+                c.drawRect(body.left, fy, body.right, body.bottom, fill)
+                fill.shader = null
+                fill.color = Color.parseColor("#FFFDF7")
+                c.drawRect(body.left, fy, body.right, fy + 2 * d, fill)
                 c.restore()
             }
-            stroke.color = Color.parseColor(if (cook) "#9CA3AF" else "#C9B98A")
-            stroke.pathEffect = if (cook) dash else null
-            c.drawRoundRect(body, 8 * d, 8 * d, stroke)
 
-            val lid = RectF(x, topPad - 1 * d, x + potW, topPad + 3 * d)
-            val knob = RectF(x + potW / 2 - 6 * d, topPad - 5 * d, x + potW / 2 + 6 * d, topPad - 1 * d)
+            // 외곽선
+            stroke.color = when {
+                cook -> Color.parseColor("#F59E0B")
+                active -> Color.parseColor("#0D9488")
+                else -> Color.parseColor("#C7B485")
+            }
+            stroke.pathEffect = if (cook) dash else null
+            c.drawRoundRect(body, corner, corner, stroke)
+
+            // 뚜껑 & 손잡이
+            val lid = RectF(x, topPad - 1 * d, x + potW, topPad + 2.5f * d)
+            val knob = RectF(x + potW / 2f - 5.5f * d, topPad - 4.5f * d, x + potW / 2f + 5.5f * d, topPad - 1 * d)
             if (cook) {
                 c.drawRoundRect(lid, 2 * d, 2 * d, stroke)
                 c.drawRoundRect(knob, 2 * d, 2 * d, stroke)
             } else {
-                fill.color = Color.parseColor("#C9B98A")
+                fill.shader = LinearGradient(
+                    lid.left, lid.top, lid.left, lid.bottom,
+                    if (active) Color.parseColor("#14B8A6") else Color.parseColor("#D4C296"),
+                    if (active) Color.parseColor("#0F766E") else Color.parseColor("#B59F6E"),
+                    Shader.TileMode.CLAMP
+                )
                 c.drawRoundRect(lid, 2 * d, 2 * d, fill)
                 c.drawRoundRect(knob, 2 * d, 2 * d, fill)
+                fill.shader = null
             }
             stroke.pathEffect = null
 
+            // 중앙 가독성 배지
             val label = when {
                 cook -> "${p.cookingMin}분"
-                p.pct <= 0 -> "비었음"
+                p.pct <= 0 -> "0%"
                 else -> "${p.pct}%"
             }
-            val labelSize = if (!cook && p.pct <= 0) 9.5f * d else 11f * d
-            val labelColor = when {
-                cook -> "#6B7280"
-                p.pct <= 0 -> "#9CA3AF"
-                else -> "#1F2937"
+            textPaint.textSize = 9.5f * d
+            textPaint.color = when {
+                cook -> Color.parseColor("#B45309")
+                p.pct <= 0 -> Color.parseColor("#94A3B8")
+                else -> Color.parseColor("#0F172A")
             }
-            text.textSize = labelSize
-            halo.textSize = labelSize
-            text.color = Color.parseColor(labelColor)
-            val cy = topPad + potH / 2 + 5 * d
-            c.drawText(label, x + potW / 2, cy, halo)
-            c.drawText(label, x + potW / 2, cy, text)
+            val tw = textPaint.measureText(label)
+            val fm = textPaint.fontMetrics
+            val th = fm.descent - fm.ascent
+            val cy = body.centerY() + 0.5f * d
+            val pill = RectF(
+                x + potW / 2f - tw / 2f - 3 * d,
+                cy - th / 2f - 1.5f * d,
+                x + potW / 2f + tw / 2f + 3 * d,
+                cy + th / 2f + 1.5f * d
+            )
+            pillPaint.color = if (cook) Color.parseColor("#E6FEF3C7") else Color.parseColor("#E6FFFFFF")
+            c.drawRoundRect(pill, 999f, 999f, pillPaint)
+            c.drawText(label, x + potW / 2f, cy - (fm.ascent + fm.descent) / 2f, textPaint)
 
             x += potW + gap
         }

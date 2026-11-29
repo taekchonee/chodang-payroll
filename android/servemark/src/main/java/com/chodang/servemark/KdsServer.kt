@@ -5,9 +5,12 @@ import android.os.Handler
 import android.os.Looper
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.net.HttpURLConnection
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import java.net.URL
+import java.net.URLEncoder
 import kotlin.concurrent.thread
 
 /**
@@ -28,14 +31,25 @@ import kotlin.concurrent.thread
  *  GET  /api/busy      → 포스 혼잡 상태 (5분/10분 그릇 수)
  *  GET/POST /api/announce/menu → 신규주문 메뉴 첫 글자 읽기 토글
  *  POST /api/log?app=&msg= → 다른 앱(간판·주방·알림) 원격 로그 접수
+ *  GET  /api/tts?text=&voice= → 고급 여성 TTS 오디오 프록시 + 메모리 LRU 캐시
  */
 class KdsServer(context: Context, private val kitchen: Kitchen, private val announcer: Announcer, private val soup: Soup, private val busy: BusyMonitor, private val getMenu: () -> Boolean, private val setMenu: (Boolean) -> Unit, private val getShorts: () -> String, private val setShorts: (String) -> Boolean, private val onChange: () -> Unit) {
 
-    companion object { const val PORT = 8080 }
+    companion object {
+        const val PORT = 8080
+        private const val TTS_CACHE_MAX_ITEMS = 40
+        private const val TTS_CACHE_MAX_BYTES = 8 * 1024 * 1024
+        private const val TTS_ITEM_MAX_BYTES = 2 * 1024 * 1024
+        private val TTS_UPSTREAMS = listOf("http://127.0.0.1:8880/tts", "http://192.168.0.95:8880/tts")
+    }
+
+    private data class CachedAudio(val contentType: String, val bytes: ByteArray)
 
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var server: ServerSocket? = null
+    private val ttsCache = LinkedHashMap<String, CachedAudio>(TTS_CACHE_MAX_ITEMS, 0.75f, true)
+    private var ttsCacheBytes = 0
 
     fun start() {
         if (server != null) return
@@ -163,8 +177,60 @@ class KdsServer(context: Context, private val kitchen: Kitchen, private val anno
                     send(sock, 200, "application/json; charset=utf-8", "{\"shorts\":${getShorts()}}".toByteArray())
                 }
             }
+            method == "GET" && path == "/api/tts" -> {
+                val text = q("text")?.trim().orEmpty().take(200)
+                val voice = q("voice")?.trim().orEmpty().ifEmpty { "F3" }.take(20)
+                val audio = if (text.isNotEmpty()) fetchOrCachedTts(voice, text) else null
+                if (audio != null) send(sock, 200, audio.contentType, audio.bytes)
+                else send(sock, 404, "text/plain", "tts unavailable".toByteArray())
+            }
             else -> send(sock, 404, "text/plain", "not found".toByteArray())
         }
+    }
+
+    /** 메모리 LRU 캐시(최대 40건 / 8MB)에서 TTS 오디오를 찾고, 없으면 로컬 TTS 서버에 요청 */
+    private fun fetchOrCachedTts(voice: String, text: String): CachedAudio? {
+        val key = "$voice|$text"
+        synchronized(ttsCache) {
+            ttsCache[key]?.let { return it }
+        }
+        val encText = URLEncoder.encode(text, "UTF-8")
+        val encVoice = URLEncoder.encode(voice, "UTF-8")
+        for (base in TTS_UPSTREAMS) {
+            val fetched = runCatching {
+                val conn = (URL("$base?text=$encText&voice=$encVoice").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 800
+                    readTimeout = 2500
+                    useCaches = false
+                }
+                try {
+                    if (conn.responseCode != 200) return@runCatching null
+                    val bytes = conn.inputStream.use { it.readBytes() }
+                    if (bytes.isEmpty() || bytes.size > TTS_ITEM_MAX_BYTES) return@runCatching null
+                    val rawType = conn.contentType?.substringBefore(';')?.trim().orEmpty()
+                    val contentType = if (rawType.startsWith("audio/")) rawType else "audio/wav"
+                    CachedAudio(contentType, bytes)
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+            if (fetched != null) {
+                synchronized(ttsCache) {
+                    ttsCache.remove(key)?.let { ttsCacheBytes -= it.bytes.size }
+                    ttsCache[key] = fetched
+                    ttsCacheBytes += fetched.bytes.size
+                    val it = ttsCache.entries.iterator()
+                    while (it.hasNext() && (ttsCache.size > TTS_CACHE_MAX_ITEMS || ttsCacheBytes > TTS_CACHE_MAX_BYTES)) {
+                        val oldest = it.next()
+                        ttsCacheBytes -= oldest.value.bytes.size
+                        it.remove()
+                    }
+                }
+                return fetched
+            }
+        }
+        return null
     }
 
     /** 사장님 폰 크롬용: 문구 입력 */

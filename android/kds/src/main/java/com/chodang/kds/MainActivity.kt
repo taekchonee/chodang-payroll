@@ -3,16 +3,24 @@ package com.chodang.kds
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import java.net.HttpURLConnection
 import java.net.Inet4Address
@@ -32,9 +40,15 @@ class MainActivity : Activity() {
     private val port = 8080
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var web: WebView
-    private lateinit var msg: TextView
-    private lateinit var banner: TextView
-    private lateinit var upd: TextView
+    private lateinit var loadingOverlay: FrameLayout
+    private lateinit var msgSpinner: ProgressBar
+    private lateinit var msgAlertIcon: ImageView
+    private lateinit var msgTitle: TextView
+    private lateinit var msgSub: TextView
+    private lateinit var msgHint: TextView
+    private lateinit var banner: LinearLayout
+    private lateinit var upd: LinearLayout
+    private lateinit var updText: TextView
     private val updater by lazy { Updater(this, "kitchen.apk") }
     private val updateCheck = object : Runnable {
         override fun run() {
@@ -68,12 +82,31 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun dp(v: Int): Int = TypedValue.applyDimension(
+        TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics
+    ).toInt()
+
+    private fun roundRect(fill: Int, radiusDp: Int, strokeColor: Int = 0, strokeDp: Int = 0): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
+            setColor(fill)
+            if (strokeDp > 0 && strokeColor != 0) setStroke(dp(strokeDp), strokeColor)
+        }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val bgCanvas = Color.parseColor("#0B0F17")
+        val cardSurface = Color.parseColor("#151B26")
+        val cardBorder = Color.parseColor("#263042")
+        val textPrimary = Color.parseColor("#F8FAFC")
+        val textSecondary = Color.parseColor("#94A3B8")
+        val emerald = Color.parseColor("#10B981")
+
         web = WebView(this).apply {
-            setBackgroundColor(Color.parseColor("#0F1117"))
+            setBackgroundColor(bgCanvas)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
@@ -91,26 +124,142 @@ class MainActivity : Activity() {
                 }
             }
         }
-        msg = TextView(this).apply {
-            setTextColor(Color.WHITE); textSize = 22f; gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#0F1117"))
+
+        // Branded dark loading / searching status card
+        val brandRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(TextView(this@MainActivity).apply {
+                text = "KDS"
+                setTextColor(Color.WHITE)
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                background = roundRect(emerald, 8)
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "주방 주문판"
+                setTextColor(textPrimary)
+                textSize = 18f
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(10), 0, 0, 0)
+            })
         }
-        banner = TextView(this).apply {
-            text = "포스기 연결 확인 중… (기존 주문표 유지)"
-            setTextColor(Color.WHITE); textSize = 15f; gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#B91C1C")); setPadding(16, 10, 16, 10)
+
+        msgSpinner = ProgressBar(this).apply {
+            isIndeterminate = true
+            indeterminateTintList = ColorStateList.valueOf(emerald)
+        }
+        msgAlertIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_alert_circle)
+            imageTintList = ColorStateList.valueOf(Color.parseColor("#EF4444"))
             visibility = View.GONE
         }
-        upd = TextView(this).apply {
-            text = "새 버전 있음 · 눌러서 업데이트"; textSize = 16f; setTextColor(Color.parseColor("#1E1200"))
-            setBackgroundColor(Color.parseColor("#EF9F27")); setPadding(28, 18, 28, 18); visibility = View.GONE
-            setOnClickListener { updater.install { m -> text = m } }
+        val statusIconSlot = FrameLayout(this).apply {
+            addView(msgSpinner, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER))
+            addView(msgAlertIcon, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER))
         }
+
+        msgTitle = TextView(this).apply {
+            text = "매장 포스기를 찾고 있어요"
+            setTextColor(textPrimary)
+            textSize = 21f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+        }
+        msgSub = TextView(this).apply {
+            text = "포스기와 같은 Wi-Fi에 연결되어 있는지 확인해 주세요"
+            setTextColor(textSecondary)
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setLineSpacing(dp(4).toFloat(), 1f)
+        }
+        msgHint = TextView(this).apply {
+            text = "네트워크 자동 검색 중…"
+            setTextColor(Color.parseColor("#34D399"))
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = roundRect(Color.parseColor("#1C2433"), 999, cardBorder, 1)
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+        }
+
+        val statusCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = roundRect(cardSurface, 24, cardBorder, 1)
+            elevation = dp(8).toFloat()
+            setPadding(dp(36), dp(30), dp(36), dp(30))
+            addView(brandRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            addView(statusIconSlot, LinearLayout.LayoutParams(dp(56), dp(56)).apply { topMargin = dp(24) })
+            addView(msgTitle, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(18) })
+            addView(msgSub, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+            addView(msgHint, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(20) })
+        }
+
+        loadingOverlay = FrameLayout(this).apply {
+            setBackgroundColor(bgCanvas)
+            setPadding(dp(24), dp(24), dp(24), dp(24))
+            val cardW = minOf(dp(440), (resources.displayMetrics.widthPixels - dp(48)).coerceAtLeast(dp(260)))
+            addView(statusCard, FrameLayout.LayoutParams(cardW, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+            visibility = View.GONE
+        }
+
+        // Floating glass-feel top reconnect pill
+        banner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundRect(Color.parseColor("#EBDC2626"), 999, Color.parseColor("#66FCA5A5"), 1)
+            elevation = dp(8).toFloat()
+            setPadding(dp(16), dp(9), dp(18), dp(9))
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_alert_circle)
+                imageTintList = ColorStateList.valueOf(Color.WHITE)
+            }, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(8) })
+            addView(TextView(this@MainActivity).apply {
+                text = "포스기 연결 확인 중 · 기존 주문표 유지"
+                setTextColor(Color.WHITE)
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+            })
+            visibility = View.GONE
+        }
+
+        // Floating update toast chip
+        updText = TextView(this).apply {
+            text = "새 버전 업데이트"
+            setTextColor(Color.parseColor("#0F172A"))
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val updBg = RippleDrawable(
+            ColorStateList.valueOf(Color.parseColor("#330F172A")),
+            roundRect(Color.parseColor("#F59E0B"), 999, Color.parseColor("#FCD34D"), 1),
+            roundRect(Color.WHITE, 999)
+        )
+        upd = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = updBg
+            elevation = dp(8).toFloat()
+            setPadding(dp(16), dp(11), dp(18), dp(11))
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_download)
+                imageTintList = ColorStateList.valueOf(Color.parseColor("#0F172A"))
+            }, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(8) })
+            addView(updText)
+            visibility = View.GONE
+            setOnClickListener { updater.install { m -> updText.text = m } }
+        }
+
         setContentView(FrameLayout(this).apply {
-            addView(web); addView(msg)
-            addView(banner, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+            setBackgroundColor(bgCanvas)
+            addView(web, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            addView(loadingOverlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            addView(banner, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(12) })
             addView(upd, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, 24, 70) })
+                Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(20), dp(86)) })
         })
         handler.post(updateCheck)
         host = prefs.getString("host", null)
@@ -129,8 +278,28 @@ class MainActivity : Activity() {
 
     override fun onDestroy() { handler.removeCallbacksAndMessages(null); super.onDestroy() }
 
+    private fun showSearchingState() {
+        loadingOverlay.visibility = View.VISIBLE
+        msgSpinner.visibility = View.VISIBLE
+        msgAlertIcon.visibility = View.GONE
+        msgTitle.text = "매장 포스기를 찾고 있어요"
+        msgSub.text = "포스기와 같은 Wi-Fi에 연결되어 있는지 확인해 주세요"
+        msgHint.text = "네트워크 자동 검색 중…"
+        msgHint.setTextColor(Color.parseColor("#34D399"))
+    }
+
+    private fun showNotFoundState() {
+        loadingOverlay.visibility = View.VISIBLE
+        msgSpinner.visibility = View.GONE
+        msgAlertIcon.visibility = View.VISIBLE
+        msgTitle.text = "포스기를 찾지 못했어요"
+        msgSub.text = "포스기의 '서빙 매니저' 앱이 켜져 있는지,\n같은 Wi-Fi에 연결되어 있는지 확인해 주세요"
+        msgHint.text = "10초 뒤 자동으로 다시 찾습니다"
+        msgHint.setTextColor(Color.parseColor("#FCA5A5"))
+    }
+
     private fun open(h: String) {
-        msg.visibility = View.GONE
+        loadingOverlay.visibility = View.GONE
         banner.visibility = View.GONE
         failCount = 0
         web.loadUrl("http://$h:$port/")
@@ -141,8 +310,7 @@ class MainActivity : Activity() {
         if (searching) return
         searching = true
         if (!pageLoaded) {
-            msg.visibility = View.VISIBLE
-            msg.text = "포스기를 찾는 중…\n(포스기와 같은 와이파이인지 확인해 주세요)"
+            showSearchingState()
         } else {
             banner.visibility = View.VISIBLE
         }
@@ -167,11 +335,11 @@ class MainActivity : Activity() {
                 if (h != null) {
                     val changed = host != h
                     host = h; prefs.edit().putString("host", h).apply()
-                    if (changed || !pageLoaded) open(h) else { msg.visibility = View.GONE; banner.visibility = View.GONE; failCount = 0 }
+                    if (changed || !pageLoaded) open(h) else { loadingOverlay.visibility = View.GONE; banner.visibility = View.GONE; failCount = 0 }
                     sendLog("포스기 연결됨 ($h)")
                 } else {
                     if (!pageLoaded) {
-                        msg.text = "포스기를 찾지 못했습니다\n포스기의 '서빙 표시' 앱이 켜져 있는지, 같은 와이파이인지 확인해 주세요\n(10초 뒤 다시 찾습니다)"
+                        showNotFoundState()
                     }
                     handler.postDelayed({ find() }, 10_000)
                 }

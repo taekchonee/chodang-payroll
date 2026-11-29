@@ -10,18 +10,26 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioTrack
+import android.media.MediaPlayer
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.URL
+import java.net.URLEncoder
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -29,15 +37,17 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 /**
- * 매장 와이파이에서 포스기(서빙 표시 앱)의 방송 문장을 기다렸다가 폰 자체 음성으로 읽습니다.
- * - 매장 와이파이가 아니면 아무것도 하지 않고 기다림 (와이파이가 바뀔 때만 다시 확인)
- * - 포스기에 '기다리는 요청'을 걸어 두는 방식이라 평소엔 폰이 거의 쉼
+ * 초당예반 주방 알림 서비스.
+ * - 매장 Wi-Fi 우선 연결 → 외부 LTE(포트포워딩) 자동 폴백
+ * - 2-Tier 하이브리드 음성: Tier 1 포스기 `/api/tts` 고급 AI 여성 음성(로컬 캐시 50건) → 실패/404 시 0ms Tier 2 내장 TTS 자동 폴백
+ * - 고급 컨시어지 3음 벨 차임 / 기존 실로폰 / 무음 선택 지원
  */
 class AlertService : Service() {
 
     companion object {
         const val PORT = 8080
         private const val CH = "alert"
+        private const val MAX_TTS_CACHE_FILES = 50
         @Volatile var status = "꺼짐"; private set
         @Volatile var instance: AlertService? = null; private set
 
@@ -60,6 +70,7 @@ class AlertService : Service() {
     private lateinit var cm: ConnectivityManager
     private var tts: TextToSpeech? = null
     @Volatile private var ttsReady = false
+    private var mediaPlayer: MediaPlayer? = null
 
     private val netCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = wake()
@@ -74,7 +85,9 @@ class AlertService : Service() {
         prefs = Prefs(this)
         cm = getSystemService(ConnectivityManager::class.java)
         val nm = getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= 26) nm.createNotificationChannel(NotificationChannel(CH, "주방 알림 상태", NotificationManager.IMPORTANCE_LOW))
+        if (Build.VERSION.SDK_INT >= 26) {
+            nm.createNotificationChannel(NotificationChannel(CH, "초당예반 주방 알림", NotificationManager.IMPORTANCE_LOW))
+        }
         val n = notification("시작하는 중…")
         if (Build.VERSION.SDK_INT >= 34) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(1, n)
@@ -90,6 +103,9 @@ class AlertService : Service() {
         running = false
         wake()
         runCatching { cm.unregisterNetworkCallback(netCallback) }
+        main.removeCallbacks(speakWatchdog)
+        releasePlayer()
+        releaseFocus()
         tts?.shutdown()
         instance = null
         status = "꺼짐"
@@ -99,7 +115,7 @@ class AlertService : Service() {
     fun wake() = synchronized(lock) { lock.notifyAll() }
     private fun sleep(ms: Long) = synchronized(lock) { if (running) lock.wait(ms) }
 
-    // ---------------- 음성 ----------------
+    // ---------------- 2-Tier 하이브리드 음성 (AI 여성 보이스 + 내장 TTS 즉시 폴백) ----------------
 
     fun initTts() {
         ttsReady = false
@@ -109,14 +125,14 @@ class AlertService : Service() {
             if (ok == TextToSpeech.SUCCESS) {
                 val t = tts ?: return@TextToSpeech
                 t.language = Locale.KOREAN
+                t.setPitch(0.98f)
                 t.voices?.firstOrNull { it.name == prefs.voice }?.let { t.voice = it }
-                t.setAudioAttributes(AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                t.setAudioAttributes(navAttrs)
                 t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(id: String?) {}
                     override fun onDone(id: String?) { if (id == null || id == currentUtteranceId) afterSpeak() }
-                    @Deprecated("Deprecated in Java") override fun onError(id: String?) { if (id == null || id == currentUtteranceId) afterSpeak() }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(id: String?) { if (id == null || id == currentUtteranceId) afterSpeak() }
                 })
                 ttsReady = true
                 sendLog("TTS 준비 완료")
@@ -127,29 +143,33 @@ class AlertService : Service() {
     }
 
     private var focus: AudioFocusRequest? = null
-    private val navAttrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
-    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private val navAttrs = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
+    private val main = Handler(Looper.getMainLooper())
     private val speakQueue = ArrayDeque<String>()
     private var speaking = false
     @Volatile private var currentUtteranceId: String? = null
     private var ttsErrors = 0
     private val speakWatchdog = Runnable {
         if (speaking) {
+            releasePlayer()
             currentUtteranceId = null
             drainSpeak()
         }
     }
 
-    fun isTtsReady(): Boolean = tts != null && ttsReady
+    fun isTtsReady(): Boolean = (tts != null && ttsReady) || (prefs.ttsMode == "auto" && baseUrl(prefs).isNotEmpty())
 
     /**
-     * 다른 소리(유튜브 등)를 잠깐 멈추고 → 짧은 멜로디(쉬고 있던 블루투스 이어폰을 깨워 첫 글자 씹힘 방지)
-     * → 안내 읽기 → 끝나면 다른 소리 원래대로. 여러 문장이 와도 하나씩 순서대로 읽음.
+     * 다른 소리(유튜브 등)를 잠깐 멈추고 → 고급 차임(블루투스 이어폰 깨우기 포함)
+     * → Tier 1 고급 AI 여성 음성(캐시/포스기 `/api/tts`) 또는 0ms Tier 2 내장 TTS 읽기
+     * → 끝나면 다른 소리 원래대로 복귀. 여러 문장이 와도 하나씩 순서대로 재생.
      */
     fun speak(text: String) {
         main.post {
-            if (tts == null || !ttsReady) return@post
+            if (!isTtsReady()) return@post
             speakQueue.addLast(text)
             if (!speaking) drainSpeak()
         }
@@ -157,8 +177,8 @@ class AlertService : Service() {
 
     private fun drainSpeak() {
         main.removeCallbacks(speakWatchdog)
-        val t = tts
-        if (t == null || !ttsReady || speakQueue.isEmpty()) {
+        releasePlayer()
+        if (!running || speakQueue.isEmpty()) {
             speaking = false
             currentUtteranceId = null
             releaseFocus()
@@ -168,25 +188,144 @@ class AlertService : Service() {
         val next = speakQueue.removeFirst()
         val am = getSystemService(AudioManager::class.java)
         if (Build.VERSION.SDK_INT >= 26 && focus == null) {
-            focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE).setAudioAttributes(navAttrs).build()
+            focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                .setAudioAttributes(navAttrs)
+                .build()
             am.requestAudioFocus(focus!!)
         }
         val chimeMs = playChime()
-        main.postDelayed(speakWatchdog, chimeMs + 15_000L)
-        main.postDelayed({
-            if (!running) { main.removeCallbacks(speakWatchdog); speaking = false; currentUtteranceId = null; releaseFocus(); return@postDelayed }
-            t.setSpeechRate(prefs.rate)
-            val uid = "a" + System.nanoTime()
-            currentUtteranceId = uid
-            val rc = t.speak(next, TextToSpeech.QUEUE_FLUSH, null, uid)
-            if (rc != TextToSpeech.SUCCESS) {
-                ttsErrors++
-                if (ttsErrors >= 2) { ttsErrors = 0; initTts() }
-                afterSpeak()
-            } else {
-                ttsErrors = 0
+        val gapMs = if (chimeMs > 0L) chimeMs + 100L else 0L
+        val uid = "a" + System.nanoTime()
+        currentUtteranceId = uid
+        main.postDelayed(speakWatchdog, gapMs + 16_000L)
+
+        val base = baseUrl(prefs)
+        val useAi = prefs.ttsMode == "auto" && base.isNotEmpty()
+        if (useAi) {
+            val preset = prefs.ttsVoicePreset
+            val speakAt = System.currentTimeMillis() + gapMs
+            // 차임이 울리는 동안 백그라운드에서 캐시 조회/다운로드 병렬 진행 → 추가 대기 0ms
+            thread(name = "tts-fetch", isDaemon = true) {
+                val audioFile = fetchOrCacheTts(base, preset, next)
+                val waitMs = (speakAt - System.currentTimeMillis()).coerceAtLeast(0L)
+                main.postDelayed({
+                    if (!running || currentUtteranceId != uid) return@postDelayed
+                    if (audioFile != null && playAudioFile(audioFile, uid, next)) {
+                        return@postDelayed
+                    }
+                    // Tier 2: 0ms 내장 TTS 즉시 폴백
+                    speakWithDeviceTts(next, uid)
+                }, waitMs)
             }
-        }, chimeMs + 120L)
+        } else {
+            main.postDelayed({
+                if (!running || currentUtteranceId != uid) return@postDelayed
+                speakWithDeviceTts(next, uid)
+            }, gapMs)
+        }
+    }
+
+    private fun playAudioFile(file: File, uid: String, fallbackText: String): Boolean {
+        return runCatching {
+            releasePlayer()
+            val mp = MediaPlayer().apply {
+                setAudioAttributes(navAttrs)
+                setDataSource(file.absolutePath)
+                setOnCompletionListener {
+                    if (currentUtteranceId == uid) afterSpeak()
+                }
+                setOnErrorListener { _, _, _ ->
+                    releasePlayer()
+                    if (currentUtteranceId == uid) {
+                        speakWithDeviceTts(fallbackText, uid)
+                    }
+                    true
+                }
+                prepare()
+                start()
+            }
+            mediaPlayer = mp
+            true
+        }.getOrElse {
+            releasePlayer()
+            false
+        }
+    }
+
+    private fun speakWithDeviceTts(text: String, uid: String) {
+        if (!running || currentUtteranceId != uid) return
+        val t = tts
+        if (t == null || !ttsReady) {
+            afterSpeak()
+            return
+        }
+        t.setSpeechRate(prefs.rate)
+        val rc = t.speak(text, TextToSpeech.QUEUE_FLUSH, null, uid)
+        if (rc != TextToSpeech.SUCCESS) {
+            ttsErrors++
+            if (ttsErrors >= 2) {
+                ttsErrors = 0
+                initTts()
+            }
+            afterSpeak()
+        } else {
+            ttsErrors = 0
+        }
+    }
+
+    private fun fetchOrCacheTts(base: String, preset: String, text: String): File? {
+        val dir = File(cacheDir, "tts_cache").apply { if (!exists()) mkdirs() }
+        val key = md5("$preset|$text")
+        val target = File(dir, "$key.wav")
+        if (target.exists() && target.length() > 256L) {
+            runCatching { target.setLastModified(System.currentTimeMillis()) }
+            return target
+        }
+        return runCatching {
+            val qText = URLEncoder.encode(text, "UTF-8")
+            val qVoice = URLEncoder.encode(preset, "UTF-8")
+            val conn = (URL("$base/api/tts?text=$qText&voice=$qVoice").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 900
+                readTimeout = 1800
+            }
+            try {
+                if (conn.responseCode != 200) return@runCatching null
+                val bytes = conn.inputStream.use { it.readBytes() }
+                if (bytes.size <= 256) return@runCatching null
+                val tmp = File(dir, "$key.tmp")
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(target)) {
+                    target.writeBytes(bytes)
+                    tmp.delete()
+                }
+                pruneTtsCache(dir)
+                target
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    private fun pruneTtsCache(dir: File) {
+        val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".wav") } ?: return
+        if (files.size <= MAX_TTS_CACHE_FILES) return
+        files.sortedBy { it.lastModified() }
+            .take(files.size - MAX_TTS_CACHE_FILES)
+            .forEach { runCatching { it.delete() } }
+    }
+
+    private fun md5(input: String): String {
+        val digest = MessageDigest.getInstance("MD5").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun releasePlayer() {
+        mediaPlayer?.let { mp ->
+            runCatching { if (mp.isPlaying) mp.stop() }
+            runCatching { mp.release() }
+        }
+        mediaPlayer = null
     }
 
     private fun releaseFocus() {
@@ -198,42 +337,82 @@ class AlertService : Service() {
     }
 
     /**
-     * 안내 앞 짧은 멜로디 (안내와 같은 소리 경로) — 재생 길이(ms) 반환
-     * 0.4초: 거의 안 들리는 소리로 쉬고 있던 블루투스 이어폰을 먼저 깨움
-     * 이어서: 도-미-솔-도 실로폰 느낌의 부드러운 화음(귀를 찌르지 않게 중간 음역, 천천히 사라짐)
+     * 알림음 스타일별 멜로디 생성 및 재생 (ms 길이 반환).
+     * - "luxury" (기본): 0.95초 호텔·라운지 스타일 따뜻한 3음 벨 화음 (G4-D5-A5 + BT 깨우기 0.35초)
+     * - "xylophone": 기존 4음 실로폰 (C5-E5-G5-C6 + BT 깨우기 0.40초)
+     * - "off": 무음 (0ms)
      */
     private fun playChime(): Long {
+        val style = prefs.chimeStyle
+        if (style == "off") return 0L
+
         val rate = 44100
-        val lead = 0.40
-        val notes = listOf(523.25, 659.25, 783.99, 1046.50)   // C5 E5 G5 C6
-        val step = 0.16
-        val ring = 0.75
-        val total = ((lead + step * (notes.size - 1) + ring) * rate).toInt()
-        val buf = DoubleArray(total)
-        // 깨우기용: 아주 작은 소리(사람 귀엔 거의 안 들림)
-        for (i in 0 until (lead * rate).toInt()) buf[i] = Math.sin(2 * Math.PI * 200 * i / rate) * 0.002
-        notes.forEachIndexed { k, f ->
-            val start = ((lead + step * k) * rate).toInt()
-            val n = (ring * rate).toInt()
-            for (i in 0 until n) {
-                val t = i.toDouble() / rate
-                val env = minOf(1.0, t / 0.008) * Math.exp(-t * 5.0)      // 톡 치고 천천히 사라짐
-                val v = Math.sin(2 * Math.PI * f * t) + 0.25 * Math.sin(4 * Math.PI * f * t) + 0.08 * Math.sin(6 * Math.PI * f * t)
-                if (start + i < total) buf[start + i] += v * env * (if (k == notes.size - 1) 0.30 else 0.24)
+        val buf: DoubleArray
+        if (style == "xylophone") {
+            val lead = 0.40
+            val notes = listOf(523.25, 659.25, 783.99, 1046.50) // C5 E5 G5 C6
+            val step = 0.16
+            val ring = 0.75
+            val total = ((lead + step * (notes.size - 1) + ring) * rate).toInt()
+            buf = DoubleArray(total)
+            for (i in 0 until (lead * rate).toInt()) buf[i] = Math.sin(2 * Math.PI * 200 * i / rate) * 0.002
+            notes.forEachIndexed { k, f ->
+                val start = ((lead + step * k) * rate).toInt()
+                val n = (ring * rate).toInt()
+                for (i in 0 until n) {
+                    val t = i.toDouble() / rate
+                    val env = minOf(1.0, t / 0.008) * Math.exp(-t * 5.0)
+                    val v = Math.sin(2 * Math.PI * f * t) + 0.25 * Math.sin(4 * Math.PI * f * t) + 0.08 * Math.sin(6 * Math.PI * f * t)
+                    if (start + i < total) buf[start + i] += v * env * (if (k == notes.size - 1) 0.30 else 0.24)
+                }
+            }
+        } else {
+            // luxury: 0.95초 호텔·라운지 3음 마림바/벨 화음 (G4 392Hz → D5 587.33Hz → A5 880Hz)
+            val lead = 0.35
+            val notes = listOf(392.00, 587.33, 880.00)
+            val step = 0.13
+            val ring = 0.34
+            val total = ((lead + step * (notes.size - 1) + ring) * rate).toInt()
+            buf = DoubleArray(total)
+            // 블루투스 이어폰 깨우기용 극미세 저음 0.35초
+            for (i in 0 until (lead * rate).toInt()) buf[i] = Math.sin(2 * Math.PI * 200 * i / rate) * 0.002
+            notes.forEachIndexed { k, f ->
+                val start = ((lead + step * k) * rate).toInt()
+                val n = (ring * rate).toInt()
+                val gain = when (k) {
+                    0 -> 0.24
+                    1 -> 0.27
+                    else -> 0.31
+                }
+                for (i in 0 until n) {
+                    val t = i.toDouble() / rate
+                    val env = minOf(1.0, t / 0.012) * Math.exp(-t * 6.4)
+                    val v = Math.sin(2 * Math.PI * f * t) +
+                        0.16 * Math.sin(4 * Math.PI * f * t) +
+                        0.05 * Math.sin(6 * Math.PI * f * t) +
+                        0.06 * Math.sin(2 * Math.PI * (f * 1.003) * t)
+                    if (start + i < total) buf[start + i] += v * env * gain
+                }
             }
         }
-        val pcm = ShortArray(total) { (buf[it].coerceIn(-1.0, 1.0) * Short.MAX_VALUE).toInt().toShort() }
+
+        val pcm = ShortArray(buf.size) { (buf[it].coerceIn(-1.0, 1.0) * Short.MAX_VALUE).toInt().toShort() }
         return runCatching {
-            val track = android.media.AudioTrack.Builder()
+            val track = AudioTrack.Builder()
                 .setAudioAttributes(navAttrs)
-                .setAudioFormat(android.media.AudioFormat.Builder().setSampleRate(rate)
-                    .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
-                    .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO).build())
-                .setTransferMode(android.media.AudioTrack.MODE_STATIC)
-                .setBufferSizeInBytes(pcm.size * 2).build()
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(rate)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .setBufferSizeInBytes(pcm.size * 2)
+                .build()
             track.write(pcm, 0, pcm.size)
             track.play()
-            val ms = total * 1000L / rate
+            val ms = buf.size * 1000L / rate
             main.postDelayed({ runCatching { track.release() } }, ms + 500)
             ms
         }.getOrDefault(0L)
@@ -242,6 +421,7 @@ class AlertService : Service() {
     private fun afterSpeak() {
         main.post {
             main.removeCallbacks(speakWatchdog)
+            releasePlayer()
             currentUtteranceId = null
             drainSpeak()
         }
@@ -362,7 +542,7 @@ class AlertService : Service() {
         val b = baseUrl(prefs).ifEmpty { return }
         thread(isDaemon = true) {
             runCatching {
-                val q = java.net.URLEncoder.encode(text, "UTF-8")
+                val q = URLEncoder.encode(text, "UTF-8")
                 (URL("$b/api/log?app=staff&msg=$q").openConnection() as HttpURLConnection).run {
                     requestMethod = "POST"; connectTimeout = 1000; readTimeout = 1500
                     responseCode; disconnect()
@@ -374,8 +554,12 @@ class AlertService : Service() {
     private fun notification(text: String): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CH) else @Suppress("DEPRECATION") Notification.Builder(this)
-        return b.setSmallIcon(android.R.drawable.ic_lock_idle_alarm).setContentTitle("주방 알림")
-            .setContentText(text).setOngoing(true).setContentIntent(open).build()
+        return b.setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle("초당예반")
+            .setContentText(text)
+            .setOngoing(true)
+            .setContentIntent(open)
+            .build()
     }
 }
 
@@ -392,4 +576,10 @@ class Prefs(ctx: Context) {
     var rate: Float get() = p.getFloat("rate", 1.1f); set(v) = p.edit().putFloat("rate", v).apply()
     /** 설정 화면에서 '확인 완료'를 한 번 눌렀는지 */
     var setupDone: Boolean get() = p.getBoolean("setupDone", false); set(v) = p.edit().putBoolean("setupDone", v).apply()
+    /** 음성 모드: "auto" (고급 AI 여성 음성 자동 + 폴백) / "device" (폰 기본 음성만) */
+    var ttsMode: String get() = p.getString("ttsMode", "auto") ?: "auto"; set(v) = p.edit().putString("ttsMode", v).apply()
+    /** 고급 AI 보이스 프리셋: "F3" / "F1" / "F4" / "F5" */
+    var ttsVoicePreset: String get() = p.getString("ttsVoicePreset", "F3") ?: "F3"; set(v) = p.edit().putString("ttsVoicePreset", v).apply()
+    /** 알림음 스타일: "luxury" (고급 벨) / "xylophone" (기존 실로폰) / "off" (끔) */
+    var chimeStyle: String get() = p.getString("chimeStyle", "luxury") ?: "luxury"; set(v) = p.edit().putString("chimeStyle", v).apply()
 }

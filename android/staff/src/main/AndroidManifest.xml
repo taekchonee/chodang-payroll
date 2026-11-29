@@ -18,7 +18,9 @@
 
     <application
         android:allowBackup="false"
-        android:label="주방 알림"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:label="초당예반"
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
 
@@ -48,7 +50,7 @@
         <receiver
             android:name=".RiceWidgetProvider"
             android:exported="true"
-            android:label="공기밥 잔량">
+            android:label="초당예반 공기밥">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.chodang.staff.ACTION_RICE_REFRESH" />

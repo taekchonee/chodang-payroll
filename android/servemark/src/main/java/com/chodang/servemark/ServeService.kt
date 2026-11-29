@@ -3,15 +3,24 @@ package com.chodang.servemark
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Handler
 import android.os.Looper
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.AbsoluteSizeSpan
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -419,11 +428,13 @@ class ServeService : AccessibilityService() {
 
     private var saleButton: TextView? = null
     private var saleTable: String? = null
+    @Volatile private var saleButtonHiddenUntil = 0L
     private var loggedSaleList = false
     private val saleTableText = Regex("(테이블|포장)\\s*/\\s*(\\d+)")
 
     private fun updateSaleButton(root: AccessibilityNodeInfo) {
         if (!lastWindowClass.endsWith("EasySale")) return hideSaleButton()
+        if (System.currentTimeMillis() < saleButtonHiddenUntil) return hideSaleButton()
         if (!loggedSaleList) {
             root.findAccessibilityNodeInfosByViewId("${marks.targetPackage}:id/lvEasyList").firstOrNull()?.let { lv ->
                 val sample = mutableListOf<String>()
@@ -452,15 +463,52 @@ class ServeService : AccessibilityService() {
     private fun showSaleButton(table: String, r: Rect) {
         saleTable = table
         val marked = marks.has(table)
+        val d = resources.displayMetrics.density
         val b = saleButton ?: TextView(this).apply {
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             typeface = Typeface.DEFAULT_BOLD
-            textSize = 17f
+            textSize = 16f
+            setLineSpacing(2 * d, 1f)
+            setPadding((10 * d).toInt(), (4 * d).toInt(), (10 * d).toInt(), (4 * d).toInt())
+            elevation = 4 * d
             setOnClickListener { onSaleButton() }
+            setOnLongClickListener {
+                saleButtonHiddenUntil = System.currentTimeMillis() + 6_000L
+                hideSaleButton()
+                Diag.add("주문 화면 버튼 6초 임시 숨김 (할인·서비스 터치 허용)")
+                handler.postDelayed(scanRunnable, 6_050L)
+                true
+            }
         }.also { saleButton = it }
-        b.text = if (marked) "${table}번 서빙완료 해제" else "${table}번 서빙완료"
-        b.setBackgroundColor(Color.parseColor(if (marked) "#6B7280" else "#15803D"))
+
+        val mainLabel = if (marked) "${table}번 서빙완료 해제" else "${table}번 서빙완료"
+        if (r.height() >= (54 * d).toInt()) {
+            val subColor = Color.parseColor(if (marked) "#CBD5E1" else "#CCFBF1")
+            b.text = SpannableStringBuilder().apply {
+                append(mainLabel, StyleSpan(Typeface.BOLD), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                append("\n")
+                val s = length
+                append("길게 누르면 6초 숨김")
+                setSpan(AbsoluteSizeSpan(11, true), s, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                setSpan(ForegroundColorSpan(subColor), s, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        } else {
+            b.text = mainLabel
+        }
+
+        val bgFill = Color.parseColor(if (marked) "#475569" else "#0D9488")
+        val shape = GradientDrawable().apply {
+            setColor(bgFill)
+            cornerRadius = 12 * d
+            setStroke((1.5f * d).toInt().coerceAtLeast(1), Color.parseColor("#66FFFFFF"))
+        }
+        val mask = GradientDrawable().apply {
+            setColor(Color.WHITE)
+            cornerRadius = 12 * d
+        }
+        b.background = RippleDrawable(ColorStateList.valueOf(Color.parseColor("#33FFFFFF")), shape, mask)
+
         val lp = WindowManager.LayoutParams(
             r.width(), r.height(),
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -563,34 +611,59 @@ class ServeService : AccessibilityService() {
 
     private inner class OverlayView(ctx: Context) : View(ctx) {
         private val d = resources.displayMetrics.density
-        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#E615803D") }
+        private val cornerR = 6 * d
+        private val bottomRadii = floatArrayOf(0f, 0f, 0f, 0f, cornerR, cornerR, cornerR, cornerR)
+        private val ribbonPath = Path()
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#EB0D9488") }
         private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#15803D"); style = Paint.Style.STROKE; strokeWidth = 3 * d
+            color = Color.parseColor("#0D9488"); style = Paint.Style.STROKE; strokeWidth = 2.5f * d
         }
         private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE; textSize = 15 * d; typeface = Typeface.DEFAULT_BOLD; textAlign = Paint.Align.CENTER
-        }
-        private val diagBg = Paint().apply { color = Color.parseColor("#CC000000") }
-        private val diagText = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#7CFC9A"); textSize = 10 * d }
-        private val loc = IntArray(2)
-        private val redFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#E6C62828") }
-        private val redStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#C62828"); style = Paint.Style.STROKE; strokeWidth = 3 * d
-        }
-        private val badge = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1E2430") }
-        private val badgeText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE; textSize = 14 * d; typeface = Typeface.DEFAULT_BOLD; textAlign = Paint.Align.CENTER
         }
+        private val diagBg = Paint().apply { color = Color.parseColor("#CC0F172A") }
+        private val diagText = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#7CFC9A"); textSize = 10 * d }
+        private val loc = IntArray(2)
+        private val redFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#EBDC2626") }
+        private val redStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#DC2626"); style = Paint.Style.STROKE; strokeWidth = 2.5f * d
+        }
+        private val badge = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0F172A") }
+        private val badgeBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE; style = Paint.Style.STROKE; strokeWidth = 1.5f * d
+        }
+        private val badgeText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE; textSize = 12.5f * d; typeface = Typeface.DEFAULT_BOLD; textAlign = Paint.Align.CENTER
+        }
+        private val boxShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#38000000") }
         private val boxFill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val boxBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#44FFFFFF"); style = Paint.Style.STROKE; strokeWidth = 1f * d
+        }
         private val boxText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE; textSize = 17 * d; typeface = Typeface.DEFAULT_BOLD; textAlign = Paint.Align.CENTER
+            color = Color.WHITE; textSize = 16 * d; typeface = Typeface.DEFAULT_BOLD; textAlign = Paint.Align.CENTER
         }
 
         /** 서빙 순서 번호, 다음 서빙(빨간 띠), 남은 서빙 수 */
         private var blinking = false
-        private val amberFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#E6D97706") }
+        private val amberFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#EBD97706") }
         private val amberStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#D97706"); style = Paint.Style.STROKE; strokeWidth = 3 * d
+            color = Color.parseColor("#D97706"); style = Paint.Style.STROKE; strokeWidth = 2.5f * d
+        }
+
+        private fun textCenterY(cy: Float, p: Paint): Float {
+            val fm = p.fontMetrics
+            return cy - (fm.ascent + fm.descent) / 2f
+        }
+
+        private fun drawTableHighlight(c: Canvas, r: RectF, borderPaint: Paint, ribbonPaint: Paint, label: String) {
+            c.drawRoundRect(r, cornerR, cornerR, borderPaint)
+            val h = minOf(24 * d, r.height() / 3f)
+            val band = RectF(r.left, r.bottom - h, r.right, r.bottom)
+            ribbonPath.reset()
+            ribbonPath.addRoundRect(band, bottomRadii, Path.Direction.CW)
+            c.drawPath(ribbonPath, ribbonPaint)
+            c.drawText(label, band.centerX(), textCenterY(band.centerY(), text), text)
         }
 
         private fun drawQueue(c: Canvas) {
@@ -605,36 +678,35 @@ class ServeService : AccessibilityService() {
                 if (late) {
                     blinking = true
                     if ((System.currentTimeMillis() / 500) % 2 == 0L) {
-                        c.drawRect(r, amberStroke)
-                        val h = minOf(24 * d, r.height() / 3f)
-                        val band = RectF(r.left, r.bottom - h, r.right, r.bottom)
-                        c.drawRect(band, amberFill)
-                        c.drawText("서빙 확인", band.centerX(), band.centerY() + text.textSize / 3, text)
+                        drawTableHighlight(c, r, amberStroke, amberFill, "서빙 확인")
                     }
                 } else if (i == 0) {
-                    c.drawRect(r, redStroke)
-                    val h = minOf(24 * d, r.height() / 3f)
-                    val band = RectF(r.left, r.bottom - h, r.right, r.bottom)
-                    c.drawRect(band, redFill)
-                    c.drawText("다음 서빙", band.centerX(), band.centerY() + text.textSize / 3, text)
+                    drawTableHighlight(c, r, redStroke, redFill, "다음 서빙")
                 }
-                val rad = 13 * d
-                val cx = r.right - rad - 4 * d
-                val cy = r.top + rad + 4 * d
-                badge.color = Color.parseColor(if (i == 0) "#C62828" else "#1E2430")
-                c.drawCircle(cx, cy, rad, badge)
-                c.drawText("${i + 1}", cx, cy + badgeText.textSize / 3, badgeText)
+                val tag = "#${i + 1}"
+                val pillH = 24 * d
+                val pillW = maxOf(32 * d, badgeText.measureText(tag) + 14 * d)
+                val pillR = RectF(r.right - pillW - 5 * d, r.top + 5 * d, r.right - 5 * d, r.top + 5 * d + pillH)
+                badge.color = Color.parseColor(if (i == 0) "#DC2626" else "#0F172A")
+                c.drawRoundRect(pillR, pillH / 2f, pillH / 2f, badge)
+                c.drawRoundRect(pillR, pillH / 2f, pillH / 2f, badgeBorder)
+                c.drawText(tag, pillR.centerX(), textCenterY(pillR.centerY(), badgeText), badgeText)
             }
             // 남은 서빙 수: 포장0 칸 아래 빈 곳
             val anchor = visibleTables.firstOrNull { it.label.startsWith("포장") }
             val box = if (anchor != null) {
                 val a = RectF(anchor.bounds).apply { offset(-loc[0].toFloat(), -loc[1].toFloat()) }
-                RectF(a.left, a.bottom + 14 * d, a.right, a.bottom + 14 * d + 52 * d)
-            } else RectF(width - 190 * d, height - 70 * d, width - 16 * d, height - 18 * d)
-            boxFill.color = Color.parseColor(if (q.isEmpty()) "#15803D" else "#C62828")
-            c.drawRoundRect(box, 10 * d, 10 * d, boxFill)
-            c.drawText(if (q.isEmpty()) "남은 서빙 없음" else "서빙 대기 ${q.size}",
-                box.centerX(), box.centerY() + boxText.textSize / 3, boxText)
+                RectF(a.left, a.bottom + 14 * d, a.right, a.bottom + 14 * d + 50 * d)
+            } else RectF(width - 196 * d, height - 68 * d, width - 16 * d, height - 18 * d)
+            val shadowBox = RectF(box.left, box.top + 2 * d, box.right, box.bottom + 3 * d)
+            c.drawRoundRect(shadowBox, 14 * d, 14 * d, boxShadow)
+            boxFill.color = Color.parseColor(if (q.isEmpty()) "#0D9488" else "#DC2626")
+            c.drawRoundRect(box, 14 * d, 14 * d, boxFill)
+            c.drawRoundRect(box, 14 * d, 14 * d, boxBorder)
+            c.drawText(
+                if (q.isEmpty()) "남은 서빙 없음" else "서빙 대기 ${q.size}건",
+                box.centerX(), textCenterY(box.centerY(), boxText), boxText,
+            )
             if (blinking) postInvalidateDelayed(500)
         }
 
@@ -644,11 +716,7 @@ class ServeService : AccessibilityService() {
                 val marked = marks.all()
                 visibleTables.filter { it.label in marked }.forEach { t ->
                     val r = RectF(t.bounds).apply { offset(-loc[0].toFloat(), -loc[1].toFloat()) }
-                    c.drawRect(r, stroke)
-                    val h = minOf(24 * d, r.height() / 3f)
-                    val band = RectF(r.left, r.bottom - h, r.right, r.bottom)
-                    c.drawRect(band, fill)
-                    c.drawText("서빙완료", band.centerX(), band.centerY() + text.textSize / 3, text)
+                    drawTableHighlight(c, r, stroke, fill, "서빙완료")
                 }
                 if (visibleTables.size >= 5) drawQueue(c)
             }
@@ -656,7 +724,7 @@ class ServeService : AccessibilityService() {
                 val lines = listOf(Diag.lastScan.take(70)) + Diag.recent(6).map { it.take(70) }
                 val lh = diagText.textSize * 1.3f
                 val w = 460 * d
-                c.drawRect(0f, height - lh * lines.size - 8 * d, w, height.toFloat() - 0f, diagBg)
+                c.drawRect(0f, height - lh * lines.size - 8 * d, w, height.toFloat(), diagBg)
                 lines.forEachIndexed { i, l -> c.drawText(l, 6 * d, height - lh * (lines.size - i - 1) - 6 * d, diagText) }
             }
         }
