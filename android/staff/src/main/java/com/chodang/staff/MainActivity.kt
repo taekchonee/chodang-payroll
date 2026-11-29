@@ -598,6 +598,7 @@ class MainActivity : Activity() {
 
     private fun soundCheck() {
         val s = AlertService.instance ?: return toast("먼저 종을 눌러 알림을 켜 주세요")
+        if (!s.isTtsReady()) return toast("음성 엔진을 준비하는 중입니다. 잠시 후 다시 눌러 주세요")
         s.speak("소리 확인입니다. 잘 들리면 준비 완료입니다.")
         if (!AlertService.status.contains("받는 중")) toast("소리는 확인됐지만 아직 포스기와 연결되지 않았습니다 (종이 초록이 되면 연결됨)")
     }

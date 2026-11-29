@@ -115,8 +115,8 @@ class AlertService : Service() {
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                 t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(id: String?) {}
-                    override fun onDone(id: String?) = afterSpeak()
-                    @Deprecated("Deprecated in Java") override fun onError(id: String?) = afterSpeak()
+                    override fun onDone(id: String?) { if (id == null || id == currentUtteranceId) afterSpeak() }
+                    @Deprecated("Deprecated in Java") override fun onError(id: String?) { if (id == null || id == currentUtteranceId) afterSpeak() }
                 })
                 ttsReady = true
                 sendLog("TTS 준비 완료")
@@ -132,7 +132,16 @@ class AlertService : Service() {
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private val speakQueue = ArrayDeque<String>()
     private var speaking = false
+    @Volatile private var currentUtteranceId: String? = null
     private var ttsErrors = 0
+    private val speakWatchdog = Runnable {
+        if (speaking) {
+            currentUtteranceId = null
+            drainSpeak()
+        }
+    }
+
+    fun isTtsReady(): Boolean = tts != null && ttsReady
 
     /**
      * 다른 소리(유튜브 등)를 잠깐 멈추고 → 짧은 멜로디(쉬고 있던 블루투스 이어폰을 깨워 첫 글자 씹힘 방지)
@@ -147,9 +156,11 @@ class AlertService : Service() {
     }
 
     private fun drainSpeak() {
+        main.removeCallbacks(speakWatchdog)
         val t = tts
         if (t == null || !ttsReady || speakQueue.isEmpty()) {
             speaking = false
+            currentUtteranceId = null
             releaseFocus()
             return
         }
@@ -161,10 +172,13 @@ class AlertService : Service() {
             am.requestAudioFocus(focus!!)
         }
         val chimeMs = playChime()
+        main.postDelayed(speakWatchdog, chimeMs + 15_000L)
         main.postDelayed({
-            if (!running) { speaking = false; releaseFocus(); return@postDelayed }
+            if (!running) { main.removeCallbacks(speakWatchdog); speaking = false; currentUtteranceId = null; releaseFocus(); return@postDelayed }
             t.setSpeechRate(prefs.rate)
-            val rc = t.speak(next, TextToSpeech.QUEUE_FLUSH, null, "a" + System.nanoTime())
+            val uid = "a" + System.nanoTime()
+            currentUtteranceId = uid
+            val rc = t.speak(next, TextToSpeech.QUEUE_FLUSH, null, uid)
             if (rc != TextToSpeech.SUCCESS) {
                 ttsErrors++
                 if (ttsErrors >= 2) { ttsErrors = 0; initTts() }
@@ -227,8 +241,8 @@ class AlertService : Service() {
 
     private fun afterSpeak() {
         main.post {
-            val t = tts
-            if (t != null && t.isSpeaking) return@post
+            main.removeCallbacks(speakWatchdog)
+            currentUtteranceId = null
             drainSpeak()
         }
     }
