@@ -755,9 +755,17 @@ document.addEventListener('click',async e=>{
   if(u){await fetch('/api/undo?id='+u.dataset.undo,{method:'POST'}).catch(()=>{});setTimeout(load,300)}
   if(e.target.closest('#nightWrap')){peekDash=true;render();return}
   if(e.target.closest('#backNight')){peekDash=false;render();return}
+  if(e.target.closest('#prevWth')){toggleWeatherDay(-1);return}
+  if(e.target.closest('#nextWth')){toggleWeatherDay(1);return}
 });
 
 let peekDash=false;
+let weatherDayIdx=0;
+function toggleWeatherDay(delta){
+  weatherDayIdx=(weatherDayIdx+delta+2)%2;
+  render();
+}
+
 function renderIdleBoard(){
   const d=new Date(now()),hm=d.getHours()*60+d.getMinutes();
   const isNight=hm>=15*60+30||hm<8*60;
@@ -772,67 +780,93 @@ function renderIdleBoard(){
   const st=state.stats||{};
   const days=['일','월','화','수','목','금','토'];
 
-  // 1) 국 · 공기밥
-  const tiles=soupItems.map(it=>{
-    if(it.key==='rice'){
-      const pots=(it.started&&it.pots)?it.pots.slice(0,4):[];
-      const cook=(it.cooking||[]).slice(0,Math.max(0,4-pots.length));
-      const potHtml=pots.map(p=>'<div class="pot"><b style="height:'+Math.max(0,Math.min(100,p))+'%"></b></div>').join('')+
-        cook.map(m=>'<div class="pot cook"><em>취사 중<br>'+m+'분</em></div>').join('');
-      const v=it.started?Number(it.potsNow||0).toFixed(1):'--';
-      const sub=[dash.cooker?'밥솥 '+dash.cooker:'',it.started?'약 '+(it.remain||0)+'공기':'오늘 수량 설정 전'].filter(Boolean).join(' · ');
-      return '<div class="sv'+(it.low?' low':'')+'"><div class="sv-n">공기밥</div><div class="sv-v">'+v+'<small>솥</small></div>'+
-        (it.low?'<span class="sv-badge">밥 지으세요</span>':'')+
-        '<div class="pots">'+(potHtml||'<div class="pot"></div>')+'</div><div class="sv-sub">'+esc(sub)+'</div></div>';
-    }
-    const pot=it.pot||23,rem=it.started?(it.remain||0):0;
-    const pct=it.started?Math.max(0,Math.min(100,Math.round(rem/pot*100))):0;
-    const v=it.started?rem:'--';
-    return '<div class="sv'+(it.low?' low':'')+'"><div class="sv-n">'+esc(it.name)+'</div><div class="sv-v">'+v+'<small>'+esc(it.unit||'인분')+'</small></div>'+
-      (it.low?'<span class="sv-badge">끓이세요</span>':'')+
-      '<div class="vat"><b style="height:'+pct+'%"></b><span>'+(it.started?pct+'%':'시작 전')+'</span></div><div class="sv-sub">1배치 '+pot+(it.unit||'인분')+' 기준</div></div>';
-  }).join('');
-  const cSoup='<div class="dc dc-soup"><div class="dh"><div class="dh-l"><i></i>국 · 공기밥 잔량</div><div class="dh-r">'+(d.getMonth()+1)+'월 '+d.getDate()+'일 ('+days[d.getDay()]+')</div></div><div class="sv-row">'+tiles+'</div></div>';
+  // [1행 1열] 공지 & 오늘 할 일
+  const shown=todos.slice(0,3);
+  const list=todos.length?('<div class="td-list">'+shown.map(t=>'<div class="td'+(t.status==='doing'?' doing':'')+'"><i>'+(t.status==='doing'?'진행':'오늘')+'</i><span>'+esc(t.text)+'</span></div>').join('')+
+    (todos.length>3?'<div class="td-more">외 '+(todos.length-3)+'건 더</div>':'')+'</div>')
+    :'<div class="td-empty"><b>✓</b><span>남은 할 일이 없습니다</span></div>';
+  const cNoticeBox=notice
+    ?'<div class="notice-box"><div class="notice-lbl"><i>공지</i> 사장님 전달사항</div><div class="notice-txt">'+esc(notice)+'</div></div>'
+    :'<div class="notice-box" style="opacity:.6"><div class="notice-lbl"><i>공지</i> 사장님 전달사항</div><div class="notice-txt">등록된 공지사항이 없습니다.</div></div>';
+  const cTodo='<div class="dc dc-todo"><div class="dh"><div class="dh-l"><i>📢</i>공지 및 할 일</div><div class="dh-r">초당예반 연동</div></div>'+
+    cNoticeBox+'<div class="todo-subhdr">오늘 할 일 ('+todos.length+'건)</div>'+list+'</div>';
 
-  // 2) 실시간 매출
+  // [1행 2열] 국 · 공기밥 잔량 (공기밥 단독 빨간색 Alert & 밥솥 대기중 펄스)
+  const rows=soupItems.map(it=>{
+    if(it.key==='rice'){
+      const isCooking=(dash.cooker||'').includes('취사');
+      const isWait=!isCooking;
+      const isDanger=it.low&&isWait;
+      let badge='';
+      if(isDanger){
+        badge='<span class="rice-alert-badge">밥 지으세요</span><span class="cooker-chip alert-danger">밥솥 대기중!</span>';
+      }else if(isCooking){
+        badge='<span class="cooker-chip cooking">취사 중</span>';
+      }else if(it.low){
+        badge='<span class="rice-alert-badge">밥 지으세요</span>';
+      }else{
+        badge='<span class="cooker-chip">밥솥 '+(dash.cooker||'대기중')+'</span>';
+      }
+      const v=it.started?((it.remain||0)+'공기'):'--';
+      const rowCls='soup-row'+(isDanger?' rice-danger':(it.low?' soup-warn':''));
+      return '<div class="'+rowCls+'"><div class="soup-left"><span class="soup-name">공기밥</span>'+badge+'</div><div class="soup-val">'+v+'</div></div>';
+    }
+    const rem=it.started?(it.remain||0):'--';
+    const unit=esc(it.unit||'인분');
+    const badge=it.low?'<span class="soup-subtle-badge">끓이세요</span>':'';
+    const rowCls='soup-row'+(it.low?' soup-warn':'');
+    return '<div class="'+rowCls+'"><div class="soup-left"><span class="soup-name">'+esc(it.name)+'</span>'+badge+'</div><div class="soup-val">'+rem+unit+'</div></div>';
+  }).join('');
+  const cSoup='<div class="dc dc-soup"><div class="dh"><div class="dh-l"><i>🍲</i>국 · 공기밥 잔량</div><div class="dh-r">단순 수량 모니터링</div></div><div class="soup-list">'+rows+'</div></div>';
+
+  // [1행 3열] 신규 기능 슬롯 1
+  const cSlot1='<div class="dc"><div class="dh"><div class="dh-l"><i>✨</i>신규 기능 슬롯 1</div><div class="dh-r">아이디어 구상 중</div></div><div class="empty-slot"><i>➕</i><span>추후 추가 예정</span><small>새로운 기능이 준비되면 배치됩니다</small></div></div>';
+
+  // [2행 1열] 실시간 매출 & Top 3
   const tot=st.totalSales||0;
   const manTxt=tot>0?(tot/10000).toFixed(1):'0';
-  const cSales='<div class="dc dc-sales"><div class="dh"><div class="dh-l"><i></i>실시간 매출</div><div class="dh-r" style="color:#7FBFA6">결제 + 현재 테이블</div></div>'+
-    '<div class="sl-main"><div class="sl-num">'+manTxt+'<small>만원</small></div><div class="sl-cap">오늘 누적 판매 그릇</div></div>'+
-    '<div class="sl-cnt"><div class="sl-c"><p>초당</p><b>'+(st.chodang||0)+'</b></div><div class="sl-c"><p>짬뽕</p><b>'+(st.jjamppong||0)+'</b></div><div class="sl-c"><p>제육</p><b>'+(st.jeyuk||0)+'</b></div></div></div>';
+  const cSales='<div class="dc dc-sales"><div class="dh"><div class="dh-l"><i>💰</i>실시간 매출 & 판매 Top 3</div><div class="dh-r">오늘 누적</div></div>'+
+    '<div class="sales-top"><div class="sales-val">'+manTxt+'<small>만원</small></div><div class="sales-sub">결제 + 현재 테이블</div></div>'+
+    '<div class="rank-list">'+
+      '<div class="rank-row rank-1"><span class="rank-badge">1</span><span class="rank-name">초당순두부</span><span class="rank-qty">'+(st.chodang||0)+'<small>그릇</small></span></div>'+
+      '<div class="rank-row rank-2"><span class="rank-badge">2</span><span class="rank-name">짬뽕순두부</span><span class="rank-qty">'+(st.jjamppong||0)+'<small>그릇</small></span></div>'+
+      '<div class="rank-row rank-3"><span class="rank-badge">3</span><span class="rank-name">제육불고기</span><span class="rank-qty">'+(st.jeyuk||0)+'<small>그릇</small></span></div>'+
+    '</div></div>';
 
-  // 3) 공지 · 오늘 할 일
-  const shown=todos.slice(0,8);
-  const list=todos.length?('<div class="td-list">'+shown.map(t=>'<div class="td'+(t.status==='doing'?' doing':'')+'"><i>'+(t.status==='doing'?'진행':'오늘')+'</i><span>'+esc(t.text)+'</span></div>').join('')+
-    '<div class="td-more" data-total="'+todos.length+'" style="display:none"></div></div>')
-    :'<div class="td-empty"><b>✓</b><span>남은 할 일이 없어요</span><small>초당예반 앱에서 추가할 수 있어요</small></div>';
-  const cTodo='<div class="dc dc-todo"><div class="dh"><div class="dh-l"><i style="background:#F59E0B;box-shadow:0 0 10px #F59E0B"></i>공지 · 오늘 할 일</div><div class="dh-r">'+todos.length+'건</div></div>'+
-    (notice?'<div class="nt"><i>공지</i><span>'+esc(notice)+'</span></div>':'')+list+'</div>';
-
-  // 4) 초당두부 온도
+  // [2행 2열] 초당두부(80%) & 날씨(20% 슬림바)
   const tv=parseFloat(dash.tofuTemp);
-  let tfCol='#64748B',tfLbl='온도 정보 없음',tfBg='rgba(100,116,139,.2)';
+  let tfCls='safe';
   if(!isNaN(tv)){
-    if(tv>70){tfCol='#F87171';tfLbl='과열 주의';tfBg='rgba(239,68,68,.2)'}
-    else if(tv>=60){tfCol='#34D399';tfLbl='보온 적정';tfBg='rgba(52,211,153,.18)'}
-    else if(tv>=40){tfCol='#FBBF24';tfLbl='식는 중';tfBg='rgba(245,158,11,.2)'}
-    else{tfCol='#7DD3FC';tfLbl='보온 꺼짐';tfBg='rgba(56,189,248,.16)'}
+    if(tv>70)tfCls='hot';
+    else if(tv>=60)tfCls='safe';
+    else tfCls='cold';
   }
-  const mk=isNaN(tv)?0:Math.max(0,Math.min(100,tv));
-  const cTofu='<div class="dc dc-tofu"><div class="dh"><div class="dh-l"><i style="background:'+tfCol+';box-shadow:0 0 10px '+tfCol+'"></i>초당두부 보온</div><div class="dh-r">적정 60~70°</div></div>'+
-    '<div class="tf-main"><div class="tf-num" style="color:'+tfCol+'">'+(isNaN(tv)?'--':tv.toFixed(1))+'<small>°C</small></div><span class="tf-pill" style="color:'+tfCol+';background:'+tfBg+'">'+tfLbl+'</span></div>'+
-    '<div><div class="tf-bar">'+(isNaN(tv)?'':'<u style="left:'+mk+'%;color:'+tfCol+'"></u>')+'</div><div class="tf-scale"><span>0</span><span>60</span><span>70</span><span>100</span></div></div></div>';
-
-  // 5) 내일 날씨
   const w=dash.weather||'';
   const kind=w.includes('눈')?'snow':w.includes('비')?'rain':w.includes('맑')?'sun':'cloud';
   const ico={snow:'❄️',rain:'☔',sun:'☀️',cloud:'☁️'}[kind];
-  const wTxt=w?w.replace(/^내일\s*/,''):'불러오는 중';
-  const backBtn=isNight?'<button id="backNight" class="back-night" type="button">야간 시계</button>':'';
-  const cWth='<div class="dc dc-wth '+kind+'"><div class="dh"><div class="dh-l"><i style="background:#7DD3FC;box-shadow:0 0 10px #7DD3FC"></i>내일 날씨</div>'+backBtn+'</div>'+
-    '<div class="wt-main"><div class="wt-txt"><div class="wt-t">'+esc(wTxt)+'</div>'+(dash.weatherTemp?'<div class="wt-r">'+esc(dash.weatherTemp)+'</div>':'')+'</div><div class="wt-ico">'+ico+'</div></div></div>';
+  const wDay=weatherDayIdx===0?'내일':'모레';
+  const wTxt=weatherDayIdx===0?(w?w.replace(/^내일\s*/,''):'맑음 · 특이사항 없음'):(dash.weatherAfter||'맑음 · 특이사항 없음');
+  const wTemp=weatherDayIdx===0?(dash.weatherTemp||''):(dash.weatherAfterTemp||dash.weatherTemp||'');
 
-  return '<div class="dash-wrap">'+cSoup+cSales+cTodo+cTofu+cWth+'</div>';
+  const cTofu='<div class="dc dc-tofu"><div class="dh"><div class="dh-l"><i>🌡️</i>보온 & 날씨</div><div class="dh-r">적정 60~70°C</div></div>'+
+    '<div class="tofu-hero"><div class="tofu-hero-title">초당두부</div><div class="tofu-hero-temp '+tfCls+'">'+(isNaN(tv)?'--':tv.toFixed(1))+'°C</div></div>'+
+    '<div class="weather-slim-bar">'+
+      '<div class="wth-s-left">'+
+        '<button id="prevWth" class="wth-s-arrow" type="button">◀</button>'+
+        '<span class="wth-s-day">'+wDay+'</span>'+
+        '<button id="nextWth" class="wth-s-arrow" type="button">▶</button>'+
+        '<span class="wth-s-desc">'+esc(wTxt)+'</span>'+
+      '</div>'+
+      '<div class="wth-s-right">'+
+        '<span class="wth-s-temp">'+esc(wTemp)+'</span>'+
+        '<span class="wth-s-icon">'+ico+'</span>'+
+      '</div>'+
+    '</div></div>';
+
+  // [2행 3열] 신규 기능 슬롯 2
+  const cSlot2='<div class="dc"><div class="dh"><div class="dh-l"><i>✨</i>신규 기능 슬롯 2</div><div class="dh-r">아이디어 구상 중</div></div><div class="empty-slot"><i>➕</i><span>추후 추가 예정</span><small>새로운 기능이 준비되면 배치됩니다</small></div></div>';
+
+  return '<div class="dash-wrap">'+cTodo+cSoup+cSlot1+cSales+cTofu+cSlot2+'</div>';
 }
 /* 할 일 목록이 카드 밖으로 넘치면 넘치는 것만 숨기고 '외 N건 더' 표시 */
 function fitTodos(){
