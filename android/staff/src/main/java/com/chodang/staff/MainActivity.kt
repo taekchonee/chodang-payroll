@@ -1347,9 +1347,9 @@ class MainActivity : Activity() {
             val r = arr.getJSONObject(i)
             val name = r.optString("name")
             val baseName = r.optString("baseName")
-            val baseWeight = r.optDouble("baseWeight", 0.0)
-            val baseUnit = r.optString("baseUnit", "g")
-            val subs = r.optJSONArray("ingredients")
+            val baseWeight = if (r.has("baseAmount")) r.optDouble("baseAmount", 0.0) else r.optDouble("baseWeight", 0.0)
+            val baseUnit = r.optString("unit").ifEmpty { r.optString("baseUnit", "g") }
+            val subs = r.optJSONArray("items") ?: r.optJSONArray("ingredients")
             val subCount = subs?.length() ?: 0
             val card = UiKit.card(this, padH = 16, padV = 14).apply {
                 isClickable = true
@@ -1381,10 +1381,10 @@ class MainActivity : Activity() {
     private fun showRecipeCalcSheet(r: JSONObject) {
         val name = r.optString("name")
         val baseName = r.optString("baseName")
-        val origWeight = r.optDouble("baseWeight", 100.0).coerceAtLeast(0.1)
-        val baseUnit = r.optString("baseUnit", "g")
+        val origWeight = (if (r.has("baseAmount")) r.optDouble("baseAmount", 100.0) else r.optDouble("baseWeight", 100.0)).coerceAtLeast(0.1)
+        val baseUnit = r.optString("unit").ifEmpty { r.optString("baseUnit", "g") }
         val origLabel = if (origWeight == origWeight.toLong().toDouble()) "${origWeight.toLong()}" else "$origWeight"
-        val subs = r.optJSONArray("ingredients") ?: org.json.JSONArray()
+        val subs = r.optJSONArray("items") ?: r.optJSONArray("ingredients") ?: org.json.JSONArray()
 
         UiKit.showBottomSheet(this, name, "원하는 $baseName 무게($baseUnit)를 입력하면 비율대로 계산합니다") { body, dlg ->
             val ed = UiKit.inputField(
@@ -1412,8 +1412,9 @@ class MainActivity : Activity() {
                 for (i in 0 until subs.length()) {
                     val ing = subs.getJSONObject(i)
                     val iName = ing.optString("name")
-                    val iUnit = ing.optString("unit", "g")
-                    val iAmt = ing.optDouble("amount", 0.0) * ratio
+                    val iUnit = ing.optString("unit").ifEmpty { baseUnit }
+                    val rawAmt = if (ing.has("baseAmount")) ing.optDouble("baseAmount", 0.0) else ing.optDouble("amount", 0.0)
+                    val iAmt = rawAmt * ratio
                     val row = LinearLayout(this).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
@@ -1447,15 +1448,15 @@ class MainActivity : Activity() {
     }
 
     private fun defaultRecipesJson(): String = """{"recipes":[
-{"name":"오이무침","baseName":"오이","baseWeight":3200,"baseUnit":"g","ingredients":[{"name":"멸치액젓","amount":96,"unit":"g"},{"name":"진간장","amount":96,"unit":"g"},{"name":"설탕","amount":176,"unit":"g"},{"name":"식초","amount":128,"unit":"g"},{"name":"고춧가루","amount":106,"unit":"g"},{"name":"다진마늘","amount":64,"unit":"g"},{"name":"쪽파","amount":240,"unit":"g"},{"name":"통깨","amount":32,"unit":"g"}]},
-{"name":"봄동겉절이","baseName":"봄동","baseWeight":800,"baseUnit":"g","ingredients":[{"name":"멸치액젓","amount":32,"unit":"g"},{"name":"진간장","amount":32,"unit":"g"},{"name":"설탕","amount":48,"unit":"g"},{"name":"매실액","amount":24,"unit":"g"},{"name":"고춧가루","amount":48,"unit":"g"},{"name":"다진마늘","amount":20,"unit":"g"},{"name":"쪽파","amount":60,"unit":"g"},{"name":"참기름","amount":16,"unit":"g"},{"name":"통깨","amount":12,"unit":"g"}]},
-{"name":"닭가슴살냉채","baseName":"닭가슴살","baseWeight":3200,"baseUnit":"g","ingredients":[{"name":"양조간장","amount":192,"unit":"g"},{"name":"식초","amount":224,"unit":"g"},{"name":"설탕","amount":192,"unit":"g"},{"name":"연겨자","amount":96,"unit":"g"},{"name":"다진마늘","amount":64,"unit":"g"},{"name":"참기름","amount":64,"unit":"g"}]},
-{"name":"아삭이고추","baseName":"아삭이고추","baseWeight":800,"baseUnit":"g","ingredients":[{"name":"된장","amount":120,"unit":"g"},{"name":"쌈장","amount":80,"unit":"g"},{"name":"고춧가루","amount":24,"unit":"g"},{"name":"다진마늘","amount":24,"unit":"g"},{"name":"올리고당","amount":40,"unit":"g"},{"name":"참기름","amount":24,"unit":"g"},{"name":"통깨","amount":12,"unit":"g"}]},
-{"name":"미역국","baseName":"자른미역","baseWeight":190,"baseUnit":"g","ingredients":[{"name":"소고기(양지)","amount":800,"unit":"g"},{"name":"들기름","amount":120,"unit":"g"},{"name":"국간장","amount":180,"unit":"g"},{"name":"참치액","amount":90,"unit":"g"},{"name":"다진마늘","amount":60,"unit":"g"},{"name":"후추","amount":2,"unit":"g"},{"name":"물","amount":11000,"unit":"g"}]},
-{"name":"황태해장국","baseName":"황태채","baseWeight":220,"baseUnit":"g","ingredients":[{"name":"무","amount":800,"unit":"g"},{"name":"들기름","amount":90,"unit":"g"},{"name":"국간장","amount":110,"unit":"g"},{"name":"새우젓","amount":60,"unit":"g"},{"name":"다진마늘","amount":50,"unit":"g"},{"name":"대파","amount":200,"unit":"g"},{"name":"계란","amount":10,"unit":"개"},{"name":"육수","amount":10000,"unit":"g"}]},
-{"name":"장조림","baseName":"돼지고기/소고기","baseWeight":12000,"baseUnit":"g","ingredients":[{"name":"진간장","amount":1800,"unit":"g"},{"name":"설탕","amount":720,"unit":"g"},{"name":"물엿","amount":480,"unit":"g"},{"name":"미림","amount":600,"unit":"g"},{"name":"양파","amount":1200,"unit":"g"},{"name":"대파","amount":600,"unit":"g"},{"name":"통마늘","amount":400,"unit":"g"},{"name":"생강","amount":80,"unit":"g"},{"name":"물","amount":8000,"unit":"g"}]},
-{"name":"쌈장소스(당조고추)","baseName":"당조고추","baseWeight":600,"baseUnit":"g","ingredients":[{"name":"된장","amount":180,"unit":"g"},{"name":"고추장","amount":60,"unit":"g"},{"name":"양파(다진것)","amount":120,"unit":"g"},{"name":"다진마늘","amount":30,"unit":"g"},{"name":"설탕","amount":30,"unit":"g"},{"name":"올리고당","amount":40,"unit":"g"},{"name":"참기름","amount":25,"unit":"g"},{"name":"통깨","amount":15,"unit":"g"}]},
-{"name":"꼬막(문어)샐러드","baseName":"꼬막/문어","baseWeight":150,"baseUnit":"g","ingredients":[{"name":"양조간장","amount":15,"unit":"g"},{"name":"식초","amount":15,"unit":"g"},{"name":"설탕","amount":12,"unit":"g"},{"name":"고춧가루","amount":6,"unit":"g"},{"name":"다진마늘","amount":5,"unit":"g"},{"name":"참기름","amount":8,"unit":"g"},{"name":"통깨","amount":4,"unit":"g"}]}
+{"name":"오이무침","baseName":"오이","baseAmount":3200,"unit":"g","items":[{"name":"다진마늘","baseAmount":300.0},{"name":"고추가루","baseAmount":150.0},{"name":"간장","baseAmount":150.0},{"name":"설탕","baseAmount":150.0},{"name":"2배사과식초","baseAmount":90.0},{"name":"참기름","baseAmount":90.0},{"name":"통깨","baseAmount":40.0}]},
+{"name":"봄동겉절이","baseName":"봄동","baseAmount":800,"unit":"g","items":[{"name":"다진마늘","baseAmount":112.5},{"name":"고추가루","baseAmount":56.25},{"name":"간장","baseAmount":56.25},{"name":"설탕","baseAmount":56.25},{"name":"2배사과식초","baseAmount":33.75},{"name":"참기름","baseAmount":33.75},{"name":"통깨","baseAmount":15.0}]},
+{"name":"닭가슴살냉채","baseName":"닭가슴살","baseAmount":3200,"unit":"g","items":[{"name":"파프리카","baseAmount":800.0},{"name":"겨자참소스","baseAmount":290.91},{"name":"겨자냉채소스","baseAmount":218.18},{"name":"진간장","baseAmount":75.0},{"name":"참소스","baseAmount":150.0},{"name":"2배사과식초","baseAmount":60.0}]},
+{"name":"아삭이고추","baseName":"아삭이","baseAmount":800,"unit":"g","items":[{"name":"쌈장","baseAmount":266.67},{"name":"고추가루","baseAmount":26.67},{"name":"미원","baseAmount":3.33},{"name":"통깨","baseAmount":13.33},{"name":"땅콩분태","baseAmount":40.0},{"name":"참기름","baseAmount":26.67},{"name":"다진마늘","baseAmount":40.0}]},
+{"name":"미역국","baseName":"자른미역","baseAmount":190,"unit":"g","items":[{"name":"다진마늘","baseAmount":166.25},{"name":"참기름","baseAmount":142.5},{"name":"물","baseAmount":9500.0},{"name":"디포리액기스","baseAmount":95.0},{"name":"후추","baseAmount":2.0},{"name":"소고기다시다","baseAmount":23.75},{"name":"미담채황태내음","baseAmount":23.75},{"name":"한주꽃소금","baseAmount":23.75},{"name":"국간장","baseAmount":71.25}]},
+{"name":"황태해장국","baseName":"황태채","baseAmount":220,"unit":"g","items":[{"name":"무우","baseAmount":1320.0},{"name":"참기름/들기름 각각","baseAmount":82.5},{"name":"다진마늘","baseAmount":192.5},{"name":"물","baseAmount":11000.0},{"name":"디포리액기스","baseAmount":110.0},{"name":"후추","baseAmount":5.5},{"name":"미담채황태내음","baseAmount":77.0},{"name":"한주꽃소금","baseAmount":33.0},{"name":"청양초조미분말","baseAmount":16.5}]},
+{"name":"장조림","baseName":"깐메추리알","baseAmount":12000,"unit":"g","items":[{"name":"진간장","baseAmount":1100.0},{"name":"국간장","baseAmount":500.0},{"name":"물","baseAmount":6000.0},{"name":"노추간장","baseAmount":175.0},{"name":"참치액","baseAmount":175.0},{"name":"물엿","baseAmount":400.0},{"name":"혼다시","baseAmount":20.0},{"name":"미림","baseAmount":175.0}]},
+{"name":"쌈장소스(당조고추)","baseName":"쌈장","baseAmount":600,"unit":"g","items":[{"name":"물","baseAmount":200.0},{"name":"올리고당","baseAmount":120.0},{"name":"참기름","baseAmount":30.0},{"name":"연두(순)","baseAmount":50.0},{"name":"고추가루","baseAmount":20.0},{"name":"땅콩분태","baseAmount":40.0},{"name":"들깨가루","baseAmount":20.0}]},
+{"name":"꼬막(문어)샐러드","baseName":"다진마늘","baseAmount":150,"unit":"g","items":[{"name":"고추가루","baseAmount":20.0},{"name":"백설탕","baseAmount":20.0},{"name":"통깨","baseAmount":20.0},{"name":"참기름","baseAmount":80.0},{"name":"해선간장","baseAmount":60.0},{"name":"연두(순)","baseAmount":30.0}]}
 ]}"""
 
     // ---------------- Tier 1: 직접 방송 탭 ----------------
