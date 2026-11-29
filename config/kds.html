@@ -641,13 +641,17 @@ document.addEventListener('click',async e=>{
   }
   if(b){cookTicket(b.dataset.id,b)}
   if(u){await fetch('/api/undo?id='+u.dataset.undo,{method:'POST'}).catch(()=>{});setTimeout(load,300)}
+  if(e.target.closest('#nightWrap')){peekDash=true;render();return}
+  if(e.target.closest('#backNight')){peekDash=false;render();return}
 });
 
+let peekDash=false;
 function renderIdleBoard(){
   const d=new Date(now()),hm=d.getHours()*60+d.getMinutes();
-  if(hm>=15*60+30||hm<8*60){
+  const isNight=hm>=15*60+30||hm<8*60;
+  if(isNight&&!peekDash){
     const hh=String(d.getHours()).padStart(2,'0'),mm=String(d.getMinutes()).padStart(2,'0');
-    return '<div class="night-wrap"><div class="night-clk" id="nightClk">'+hh+':'+mm+'</div><div class="night-sub">영업 종료 · 내일 09:00 시작</div></div>';
+    return '<div class="night-wrap" id="nightWrap" style="cursor:pointer"><div class="night-clk" id="nightClk">'+hh+':'+mm+'</div><div class="night-sub">영업 종료 · 내일 09:00 시작 (터치하면 대시보드 보기)</div></div>';
   }
   const notice=(state.notice||'').trim();
   const todos=(state.todos||[]).filter(x=>x.status==='doing'||x.status==='today');
@@ -675,7 +679,8 @@ function renderIdleBoard(){
 
   const wth=dash.weather?(esc(dash.weather)+(dash.weatherTemp?' · '+esc(dash.weatherTemp):'')):'날씨 불러오는 중';
   const tofu=dash.tofuTemp?(esc(dash.tofuTemp)+'°C'):'--';
-  const col3='<div class="d-card"><div class="d-hdr"><span>매장 · 내일 날씨</span></div>'+
+  const backBtn=isNight?'<button id="backNight" type="button" style="background:var(--elev);border:1px solid var(--border);color:#CBD5E1;border-radius:8px;padding:3px 10px;font-size:12px;font-weight:700;cursor:pointer">야간 시계</button>':'';
+  const col3='<div class="d-card"><div class="d-hdr"><span>매장 · 내일 날씨</span>'+backBtn+'</div>'+
     '<div class="d-row"><span>오늘 누적</span><span class="d-val">초당 '+(st.chodang||0)+' · 짬뽕 '+(st.jjamppong||0)+' · 제육 '+(st.jeyuk||0)+'</span></div>'+
     '<div class="d-row"><span>실시간 매출</span><span class="d-val">'+esc(man)+'</span></div>'+
     '<div class="d-row"><span>초당순두부 온도</span><span class="d-val">'+tofu+'</span></div>'+
