@@ -107,7 +107,19 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        UiKit.setupLightStatusBar(this)
+        Thread.setDefaultUncaughtExceptionHandler { _, e ->
+            val trace = android.util.Log.getStackTraceString(e).take(400)
+            val base = runCatching { AlertService.baseUrl(Prefs(this)) }.getOrDefault("")
+            if (base.isNotEmpty()) {
+                runCatching {
+                    val q = URLEncoder.encode("CRASH: ${e.javaClass.simpleName}: ${e.message} | $trace", "UTF-8")
+                    (URL("$base/api/log?app=staff&msg=$q").openConnection() as HttpURLConnection).run {
+                        requestMethod = "POST"; connectTimeout = 1000; readTimeout = 1500
+                        responseCode; disconnect()
+                    }
+                }
+            }
+        }
         prefs = Prefs(this)
 
         val root = LinearLayout(this).apply {
@@ -151,6 +163,7 @@ class MainActivity : Activity() {
         )
 
         setContentView(root)
+        runCatching { UiKit.setupLightStatusBar(this) }
 
         showTab()
         showSettings(needsSetup())
@@ -216,7 +229,7 @@ class MainActivity : Activity() {
             iconColor = UiColors.PRIMARY,
             bgColor = UiColors.SUCCESS_SOFT_BG
         ) { toggleBell() }.apply {
-            (layoutParams as LinearLayout.LayoutParams).leftMargin = dp(6)
+            (layoutParams as? LinearLayout.LayoutParams)?.leftMargin = dp(6)
         }
         row.addView(bellBtn)
 
@@ -227,7 +240,7 @@ class MainActivity : Activity() {
             iconColor = UiColors.TEXT_SECONDARY,
             bgColor = Color.TRANSPARENT
         ) { showSettings(true) }.apply {
-            (layoutParams as LinearLayout.LayoutParams).leftMargin = dp(4)
+            (layoutParams as? LinearLayout.LayoutParams)?.leftMargin = dp(4)
         }
         row.addView(settingsBtn)
 

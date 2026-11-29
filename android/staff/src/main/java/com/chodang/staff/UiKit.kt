@@ -308,7 +308,7 @@ object UiKit {
             isFocusable = true
             if (iconRes != null) {
                 addView(iconView(ctx, iconRes, 18, textColor).apply {
-                    (layoutParams as LinearLayout.LayoutParams).rightMargin = dp(ctx, 7)
+                    (layoutParams as? LinearLayout.LayoutParams)?.rightMargin = dp(ctx, 7)
                 })
             }
             addView(TextView(ctx).apply {
@@ -568,7 +568,7 @@ object UiKit {
             isFocusable = true
 
             addView(iconView(ctx, iconRes, 19, UiColors.TEXT_SECONDARY).apply {
-                (layoutParams as LinearLayout.LayoutParams).rightMargin = dp(ctx, 10)
+                (layoutParams as? LinearLayout.LayoutParams)?.rightMargin = dp(ctx, 10)
             })
             val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
             col.addView(text(ctx, title, 15f, UiColors.TEXT_PRIMARY, bold = true))
@@ -587,7 +587,7 @@ object UiKit {
             visibility = if (expanded) View.VISIBLE else View.GONE
         }
         body.addView(divider(ctx, marginV = 0).apply {
-            (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(ctx, 14)
+            (layoutParams as? LinearLayout.LayoutParams)?.bottomMargin = dp(ctx, 14)
         })
         buildBody(body)
 
