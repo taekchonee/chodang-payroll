@@ -50,6 +50,7 @@ class KdsServer(context: Context, private val kitchen: Kitchen, private val anno
     @Volatile private var server: ServerSocket? = null
     private val ttsCache = LinkedHashMap<String, CachedAudio>(TTS_CACHE_MAX_ITEMS, 0.75f, true)
     private var ttsCacheBytes = 0
+    private val todos = TodoStore(app)
 
     fun start() {
         if (server != null) return
@@ -183,6 +184,21 @@ class KdsServer(context: Context, private val kitchen: Kitchen, private val anno
                 val audio = if (text.isNotEmpty()) fetchOrCachedTts(voice, text) else null
                 if (audio != null) send(sock, 200, audio.contentType, audio.bytes)
                 else send(sock, 404, "text/plain", "tts unavailable".toByteArray())
+            }
+            method == "GET" && path == "/api/todos" ->
+                send(sock, 200, "application/json; charset=utf-8", todos.listJson().toByteArray())
+            method == "POST" && path == "/api/todos/add" -> {
+                val text = q("text")?.trim().orEmpty()
+                send(sock, 200, "application/json; charset=utf-8", todos.add(text).toByteArray())
+            }
+            method == "POST" && path == "/api/todos/state" -> {
+                val id = q("id").orEmpty()
+                val st = q("status").orEmpty()
+                send(sock, 200, "application/json; charset=utf-8", todos.setState(id, st).toByteArray())
+            }
+            method == "POST" && path == "/api/todos/delete" -> {
+                val id = q("id").orEmpty()
+                send(sock, 200, "application/json; charset=utf-8", todos.delete(id).toByteArray())
             }
             else -> send(sock, 404, "text/plain", "not found".toByteArray())
         }

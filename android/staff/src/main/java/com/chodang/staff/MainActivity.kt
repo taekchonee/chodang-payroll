@@ -62,6 +62,10 @@ class MainActivity : Activity() {
     private lateinit var settingsView: View
 
     // 주방 탭 뷰
+    private lateinit var todoCard: LinearLayout
+    private lateinit var todoFlow: FlowBox
+    private lateinit var todoEmptyText: TextView
+    private var lastTodos = ""
     private lateinit var emptyCard: LinearLayout
     private lateinit var emptyIcon: ImageView
     private lateinit var emptyTitle: TextView
@@ -298,6 +302,36 @@ class MainActivity : Activity() {
             clipToPadding = false
         }
 
+        // ---- 오늘 할 일 카드 (최상단) ----
+        todoCard = UiKit.card(this, padH = 16, padV = 14).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(10)
+            }
+        }
+        val todoHead = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        todoHead.addView(UiKit.text(this, "오늘 할 일", 16.5f, UiColors.TEXT_PRIMARY, bold = true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        todoHead.addView(UiKit.button(this, "+ 추가", UiKit.ButtonStyle.TONAL_PRIMARY, minHeightDp = 34, textSizeSp = 13f) {
+            showAddTodoSheet()
+        })
+        todoCard.addView(todoHead)
+
+        todoEmptyText = UiKit.text(this, "등록된 할 일이 없습니다 · + 추가를 눌러 적어 두세요", 12.5f, UiColors.TEXT_MUTED).apply {
+            setPadding(0, dp(10), 0, dp(2))
+        }
+        todoCard.addView(todoEmptyText)
+
+        todoFlow = FlowBox(this, dp(8), dp(8)).apply {
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(10)
+            }
+        }
+        todoCard.addView(todoFlow)
+        col.addView(todoCard)
+
         // 미연결 / 상태 안내 카드
         emptyCard = UiKit.card(this, padH = 20, padV = 22).apply {
             gravity = Gravity.CENTER_HORIZONTAL
@@ -395,7 +429,9 @@ class MainActivity : Activity() {
         }
         thread {
             val s = runCatching { http("GET", "$base/api/soup") }.getOrNull()
+            val td = runCatching { http("GET", "$base/api/todos") }.getOrNull()
             handler.post {
+                if (td != null) renderTodos(td)
                 if (s != null) {
                     showSoup(s)
                 } else if (lastSoup.isEmpty()) {
@@ -406,6 +442,144 @@ class MainActivity : Activity() {
                     )
                 }
             }
+        }
+    }
+
+    private fun renderTodos(raw: String) {
+        val items = runCatching { JSONObject(raw).optJSONArray("items") }.getOrNull() ?: return
+        val sig = items.toString()
+        if (sig == lastTodos) return
+        lastTodos = sig
+        todoFlow.removeAllViews()
+        if (items.length() == 0) {
+            todoEmptyText.visibility = View.VISIBLE
+            todoFlow.visibility = View.GONE
+            return
+        }
+        todoEmptyText.visibility = View.GONE
+        todoFlow.visibility = View.VISIBLE
+
+        val order = mapOf("doing" to 0, "today" to 1, "tomorrow" to 2, "done" to 3)
+        val list = (0 until items.length()).map { items.getJSONObject(it) }
+            .sortedBy { order[it.optString("status", "today")] ?: 1 }
+
+        list.forEach { o ->
+            val id = o.optString("id")
+            val text = o.optString("text")
+            val st = o.optString("status", "today")
+            val chip = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(11), dp(7), dp(12), dp(7))
+                isClickable = true
+                isFocusable = true
+                val (bg, border, textColor) = when (st) {
+                    "doing" -> Triple(UiColors.PRIMARY_SOFT_BG, UiColors.PRIMARY, UiColors.PRIMARY_PRESSED)
+                    "tomorrow" -> Triple(UiColors.WARNING_SOFT_BG, UiColors.WARNING_BORDER, UiColors.WARNING_TEXT)
+                    "done" -> Triple(UiColors.BG_SUBTLE, UiColors.BORDER_SUBTLE, UiColors.TEXT_MUTED)
+                    else -> Triple(UiColors.BG_SURFACE, UiColors.BORDER_STRONG, UiColors.TEXT_PRIMARY)
+                }
+                background = UiKit.rippleBg(bg, border, dp(1), dpF(999f), UiColors.RIPPLE_LIGHT)
+
+                val prefix = when (st) {
+                    "doing" -> "● "
+                    "tomorrow" -> "내일 · "
+                    "done" -> "✓ "
+                    else -> "○ "
+                }
+                val tv = TextView(this@MainActivity).apply {
+                    this.text = prefix + text
+                    textSize = 13.5f
+                    setTextColor(textColor)
+                    typeface = if (st == "doing") Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                    if (st == "done") paintFlags = paintFlags or android.graphics.Paint.STRIKE_THRU_TEXT_FLAG
+                }
+                addView(tv)
+                setOnClickListener { showTodoActionSheet(id, text, st) }
+            }
+            todoFlow.addView(chip)
+        }
+    }
+
+    private fun showAddTodoSheet() {
+        val base = AlertService.baseUrl(prefs)
+        if (!connected() || base.isEmpty()) return toast("포스기와 연결된 뒤에 추가할 수 있습니다")
+        UiKit.showBottomSheet(this, "오늘 할 일 추가", "모든 직원 폰에 함께 공유됩니다") { body, dlg ->
+            val ed = UiKit.inputField(this, hintStr = "예: 들기름 발주, 두부 물 빼기")
+            body.addView(ed, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            body.addView(
+                UiKit.button(this, "추가하기", UiKit.ButtonStyle.PRIMARY) {
+                    val t = ed.text.toString().trim()
+                    if (t.isEmpty()) return@button toast("내용을 입력해 주세요")
+                    dlg.dismiss()
+                    thread {
+                        val res = runCatching { http("POST", "$base/api/todos/add?text=" + URLEncoder.encode(t, "UTF-8")) }.getOrNull()
+                        handler.post {
+                            if (res != null) { lastTodos = ""; renderTodos(res) }
+                            else toast("추가 실패")
+                        }
+                    }
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(14)
+                    }
+                }
+            )
+        }
+    }
+
+    private fun showTodoActionSheet(id: String, text: String, curStatus: String) {
+        val base = AlertService.baseUrl(prefs)
+        if (!connected() || base.isEmpty()) return toast("포스기와 연결된 뒤에 바꿀 수 있습니다")
+        UiKit.showBottomSheet(this, text, "상태를 선택하세요") { body, dlg ->
+            fun sendState(st: String) {
+                dlg.dismiss()
+                thread {
+                    val res = runCatching { http("POST", "$base/api/todos/state?id=" + URLEncoder.encode(id, "UTF-8") + "&status=$st") }.getOrNull()
+                    handler.post {
+                        if (res != null) { lastTodos = ""; renderTodos(res) }
+                        else toast("변경 실패")
+                    }
+                }
+            }
+            val options = listOf(
+                Triple("doing", "진행중으로 표시", UiColors.PRIMARY_SOFT_BG),
+                Triple("today", "오늘 할 일로 표시", UiColors.BG_SUBTLE),
+                Triple("tomorrow", "내일 할 일 (내일 09:00 복귀)", UiColors.WARNING_SOFT_BG),
+                Triple("done", "완료 (취소선 · 48시간 뒤 삭제)", UiColors.SUCCESS_SOFT_BG)
+            )
+            options.forEach { (st, label, _) ->
+                val active = st == curStatus
+                body.addView(
+                    UiKit.button(
+                        this,
+                        if (active) "✓ $label" else label,
+                        if (active) UiKit.ButtonStyle.TONAL_PRIMARY else UiKit.ButtonStyle.SECONDARY,
+                        minHeightDp = 46,
+                        textSizeSp = 14.5f
+                    ) { sendState(st) }.apply {
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            bottomMargin = dp(8)
+                        }
+                    }
+                )
+            }
+            body.addView(
+                UiKit.button(this, "삭제", UiKit.ButtonStyle.DANGER, minHeightDp = 44, textSizeSp = 14f) {
+                    dlg.dismiss()
+                    thread {
+                        val res = runCatching { http("POST", "$base/api/todos/delete?id=" + URLEncoder.encode(id, "UTF-8")) }.getOrNull()
+                        handler.post {
+                            if (res != null) { lastTodos = ""; renderTodos(res) }
+                            else toast("삭제 실패")
+                        }
+                    }
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(4)
+                    }
+                }
+            )
         }
     }
 
@@ -1790,5 +1964,41 @@ class MainActivity : Activity() {
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
         if (Prefs(c).on) runCatching { AlertService.start(c) }
+    }
+}
+
+/** 칩이 가로 폭을 넘으면 자동으로 다음 줄로 내려가는 심플 FlowLayout */
+class FlowBox(ctx: Context, private val hGap: Int, private val vGap: Int) : ViewGroup(ctx) {
+    override fun onMeasure(wSpec: Int, hSpec: Int) {
+        val maxW = MeasureSpec.getSize(wSpec)
+        var x = 0; var y = 0; var rowH = 0
+        for (i in 0 until childCount) {
+            val c = getChildAt(i)
+            if (c.visibility == View.GONE) continue
+            measureChild(c, MeasureSpec.makeMeasureSpec(maxW, MeasureSpec.AT_MOST), hSpec)
+            val cw = c.measuredWidth; val ch = c.measuredHeight
+            if (x > 0 && x + cw > maxW) {
+                x = 0; y += rowH + vGap; rowH = 0
+            }
+            x += cw + hGap
+            if (ch > rowH) rowH = ch
+        }
+        setMeasuredDimension(maxW, (y + rowH).coerceAtLeast(0))
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val maxW = r - l
+        var x = 0; var y = 0; var rowH = 0
+        for (i in 0 until childCount) {
+            val c = getChildAt(i)
+            if (c.visibility == View.GONE) continue
+            val cw = c.measuredWidth; val ch = c.measuredHeight
+            if (x > 0 && x + cw > maxW) {
+                x = 0; y += rowH + vGap; rowH = 0
+            }
+            c.layout(x, y, x + cw, y + ch)
+            x += cw + hGap
+            if (ch > rowH) rowH = ch
+        }
     }
 }
