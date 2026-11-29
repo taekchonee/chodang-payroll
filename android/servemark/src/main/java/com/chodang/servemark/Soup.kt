@@ -202,6 +202,7 @@ class Soup(context: Context) {
                 ensureRiceDay(now)
             }
             val c = cooking().apply { add(now + rice().cookMin * 60_000L) }
+            lastRiceOpenAt = now
             prefs.edit().putString("rice_cook", JSONArray(c).toString()).putBoolean("alerted_rice", false).apply()
             Diag.add("공기밥 새로 지음 (${rice().cookMin}분 뒤 +${rice().perPot}공기)")
             return true
@@ -313,7 +314,8 @@ class Soup(context: Context) {
     private data class Plan(val toClose: Double, val runOut: Int, val low: Boolean)
 
     private fun plan(now: Long): Plan {
-        val r = rice(); val wk = weekend(now); val m = minuteOfDay(now)
+        val r = rice(); if (r.perPot <= 0) return Plan(0.0, -1, false)
+        val wk = weekend(now); val m = minuteOfDay(now)
         val start = minuteOfDay(prefs.getLong("rice_start", now)).coerceAtMost(m)
         val exp = usage(start, m, wk)
         val used = prefs.getFloat("rice_used", 0f).toDouble()
@@ -352,9 +354,13 @@ class Soup(context: Context) {
         checkRice(now)
     }
 
+    @Volatile private var lastRiceOpenAt = 0L
+
     private fun checkRice(now: Long) {
         if (!started(RICE) || rice().weekday.isEmpty()) return
-        if (minuteOfDay(now) >= rice().closeMin) return
+        val m = minuteOfDay(now)
+        if (m < 8 * 60 || m >= rice().closeMin) return
+        if (now - lastRiceOpenAt < 3 * 60_000L) return
         val low = plan(now).low
         val alerted = prefs.getBoolean("alerted_rice", false)
         if (low && !alerted) {

@@ -33,6 +33,7 @@ class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var web: WebView
     private lateinit var msg: TextView
+    private lateinit var banner: TextView
     private lateinit var upd: TextView
     private val updater by lazy { Updater(this, "kitchen.apk") }
     private val updateCheck = object : Runnable {
@@ -43,14 +44,25 @@ class MainActivity : Activity() {
     }
     private var host: String? = null
     @Volatile private var searching = false
+    @Volatile private var pageLoaded = false
+    private var failCount = 0
     private val prefs get() = getSharedPreferences("kds", Context.MODE_PRIVATE)
 
     private val watchdog = object : Runnable {
         override fun run() {
             val h = host
             thread {
-                val ok = h != null && alive(h)
-                handler.post { if (!ok) find() }
+                val ok = h != null && (alive(h) || alive(h))
+                handler.post {
+                    if (ok) {
+                        failCount = 0
+                        banner.visibility = View.GONE
+                    } else {
+                        failCount++
+                        if (pageLoaded) banner.visibility = View.VISIBLE
+                        if (failCount >= 2) find()
+                    }
+                }
             }
             handler.postDelayed(this, 20_000)
         }
@@ -67,16 +79,27 @@ class MainActivity : Activity() {
             settings.mediaPlaybackRequiresUserGesture = false
             settings.userAgentString = settings.userAgentString + " ChodangKDS"
             webViewClient = object : WebViewClient() {
+                override fun onPageFinished(v: WebView?, url: String?) {
+                    pageLoaded = true
+                    failCount = 0
+                    banner.visibility = View.GONE
+                }
                 @Deprecated("Deprecated in Java")
                 override fun onReceivedError(v: WebView?, code: Int, d: String?, url: String?) {
                     sendLog("화면 오류($code): ${d ?: ""}")
-                    find()
+                    if (!pageLoaded) find() else banner.visibility = View.VISIBLE
                 }
             }
         }
         msg = TextView(this).apply {
             setTextColor(Color.WHITE); textSize = 22f; gravity = Gravity.CENTER
             setBackgroundColor(Color.parseColor("#0F1117"))
+        }
+        banner = TextView(this).apply {
+            text = "포스기 연결 확인 중… (기존 주문표 유지)"
+            setTextColor(Color.WHITE); textSize = 15f; gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#B91C1C")); setPadding(16, 10, 16, 10)
+            visibility = View.GONE
         }
         upd = TextView(this).apply {
             text = "새 버전 있음 · 눌러서 업데이트"; textSize = 16f; setTextColor(Color.parseColor("#1E1200"))
@@ -85,6 +108,7 @@ class MainActivity : Activity() {
         }
         setContentView(FrameLayout(this).apply {
             addView(web); addView(msg)
+            addView(banner, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP))
             addView(upd, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, 24, 70) })
         })
@@ -100,10 +124,15 @@ class MainActivity : Activity() {
             View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {}
+
     override fun onDestroy() { handler.removeCallbacksAndMessages(null); super.onDestroy() }
 
     private fun open(h: String) {
         msg.visibility = View.GONE
+        banner.visibility = View.GONE
+        failCount = 0
         web.loadUrl("http://$h:$port/")
     }
 
@@ -111,27 +140,39 @@ class MainActivity : Activity() {
     private fun find() {
         if (searching) return
         searching = true
-        msg.visibility = View.VISIBLE
-        msg.text = "포스기를 찾는 중…\n(포스기와 같은 와이파이인지 확인해 주세요)"
+        if (!pageLoaded) {
+            msg.visibility = View.VISIBLE
+            msg.text = "포스기를 찾는 중…\n(포스기와 같은 와이파이인지 확인해 주세요)"
+        } else {
+            banner.visibility = View.VISIBLE
+        }
         thread {
-            val prefix = myPrefix()
-            val found = AtomicReference<String?>(null)
-            if (prefix != null) {
-                val pool = Executors.newFixedThreadPool(32)
-                (1..254).forEach { i ->
-                    pool.execute { if (found.get() == null && alive("$prefix.$i")) found.compareAndSet(null, "$prefix.$i") }
+            val cur = host
+            val found = AtomicReference<String?>(if (cur != null && alive(cur)) cur else null)
+            if (found.get() == null) {
+                val prefix = myPrefix()
+                if (prefix != null) {
+                    val pool = Executors.newFixedThreadPool(32)
+                    (1..254).forEach { i ->
+                        pool.execute { if (found.get() == null && alive("$prefix.$i")) found.compareAndSet(null, "$prefix.$i") }
+                    }
+                    pool.shutdown()
+                    pool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS)
+                    pool.shutdownNow()
                 }
-                pool.shutdown()
-                pool.awaitTermination(30, java.util.concurrent.TimeUnit.SECONDS)
             }
             handler.post {
                 searching = false
                 val h = found.get()
                 if (h != null) {
-                    host = h; prefs.edit().putString("host", h).apply(); open(h)
+                    val changed = host != h
+                    host = h; prefs.edit().putString("host", h).apply()
+                    if (changed || !pageLoaded) open(h) else { msg.visibility = View.GONE; banner.visibility = View.GONE; failCount = 0 }
                     sendLog("포스기 연결됨 ($h)")
                 } else {
-                    msg.text = "포스기를 찾지 못했습니다\n포스기의 '서빙 표시' 앱이 켜져 있는지, 같은 와이파이인지 확인해 주세요\n(10초 뒤 다시 찾습니다)"
+                    if (!pageLoaded) {
+                        msg.text = "포스기를 찾지 못했습니다\n포스기의 '서빙 표시' 앱이 켜져 있는지, 같은 와이파이인지 확인해 주세요\n(10초 뒤 다시 찾습니다)"
+                    }
                     handler.postDelayed({ find() }, 10_000)
                 }
             }

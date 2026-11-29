@@ -309,8 +309,8 @@ class ServeService : AccessibilityService() {
         val texts = mutableListOf<String>()
         // 창마다 따로 읽음(큰 테이블 화면 글씨 때문에 대화상자 글씨가 잘리지 않게), 위에 뜬 창(대화상자)부터
         ws.reversed().forEach { w -> w.root?.takeIf { it.packageName?.toString() == marks.targetPackage }?.let {
-            val l = mutableListOf<String>(); collectTexts(it, l, 0); texts += l } }
-        if (texts.isEmpty()) rootInActiveWindow?.takeIf { it.packageName?.toString() == marks.targetPackage }?.let { collectTexts(it, texts, 0) }
+            val l = mutableListOf<String>(); collectTexts(it, l, 0, 200); texts += l } }
+        if (texts.isEmpty()) rootInActiveWindow?.takeIf { it.packageName?.toString() == marks.targetPackage }?.let { collectTexts(it, texts, 0, 200) }
         val all = texts.joinToString(" ")
         val now = System.currentTimeMillis()
         val c = CANCEL_TEXT.find(all); val p = PAY_TEXT.find(all)
@@ -328,11 +328,13 @@ class ServeService : AccessibilityService() {
     /** 비워진 테이블 정리: 취소 창이 떴었으면 주방에 '주문 취소', 아니면 결제로 보고 조용히 정리 */
     private fun finishGone(table: String, g: Gone) {
         gone.remove(table)
-        val cancelled = isCancel(g.at)
-        Diag.add("$table 비워짐 → ${if (cancelled) "취소로 봄" else "결제로 봄"} (취소신호 ${ago(g.at, cancelPromptAt)}, 결제신호 ${ago(g.at, payAt)})")
+        val now = System.currentTimeMillis()
+        val cancelled = isCancel(now)
+        if (cancelled) cancelPromptAt = 0L
+        Diag.add("$table 비워짐 → ${if (cancelled) "취소로 봄" else "결제로 봄"} (취소신호 ${ago(now, cancelPromptAt)}, 결제신호 ${ago(now, payAt)})")
         soup.release(table, cancelled)
         if (cancelled) {
-            kitchen.voidTable(table, g.at)
+            kitchen.voidTable(table, now)
             Diag.add("$table 주문 취소 → 주방에 취소 표시")
         } else {
             kitchen.clearTable(table, forget = true)
@@ -348,12 +350,15 @@ class ServeService : AccessibilityService() {
         val now = System.currentTimeMillis()
         val byLabel = visibleTables.associateBy { it.label }
         // 1) 비워진 테이블 기록 (이전에 주문이 있었던 곳)
+        var addedGone = false
         visibleTables.forEach { t ->
             if (t.label.startsWith("포장") || t.occupied || t.label in gone) return@forEach
             if (kitchen.knownTable(t.label) || marks.orderSince(t.label) != 0L) {
                 gone[t.label] = Gone(kitchen.itemsOf(t.label), now)
+                addedGone = true
             }
         }
+        if (addedGone) handler.postDelayed(scanRunnable, 1_600L)
         // 포장: 서빙 순서·주방 카드와 별개로 국 남은 양만 셉니다.
         visibleTables.filter { it.label.startsWith("포장") }.forEach { t ->
             if (t.occupied) soup.observe(t.label, itemsOf(t))
@@ -438,6 +443,7 @@ class ServeService : AccessibilityService() {
         val m = tableNode?.text?.toString()?.let { saleTableText.find(it) }
         if (discount == null || service == null || m == null) return hideSaleButton()
         val table = if (m.groupValues[1] == "포장") "포장" + m.groupValues[2] else m.groupValues[2]
+        if (table.startsWith("포장") || (!kitchen.knownTable(table) && marks.orderSince(table) == 0L)) return hideSaleButton()
         val r = Rect().also { discount.getBoundsInScreen(it) }
         r.union(Rect().also { service.getBoundsInScreen(it) })
         showSaleButton(table, r)
@@ -453,7 +459,7 @@ class ServeService : AccessibilityService() {
             textSize = 17f
             setOnClickListener { onSaleButton() }
         }.also { saleButton = it }
-        b.text = if (marked) "서빙완료 해제" else "서빙완료"
+        b.text = if (marked) "${table}번 서빙완료 해제" else "${table}번 서빙완료"
         b.setBackgroundColor(Color.parseColor(if (marked) "#6B7280" else "#15803D"))
         val lp = WindowManager.LayoutParams(
             r.width(), r.height(),
@@ -498,11 +504,11 @@ class ServeService : AccessibilityService() {
         for (i in 0 until n.childCount) n.getChild(i)?.let { findTables(it, out, depth + 1) }
     }
 
-    private fun collectTexts(n: AccessibilityNodeInfo, out: MutableList<String>, depth: Int) {
-        if (depth > 12 || out.size > 40) return
+    private fun collectTexts(n: AccessibilityNodeInfo, out: MutableList<String>, depth: Int, maxOut: Int = 40) {
+        if (depth > 12 || out.size > maxOut) return
         n.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { out += it.lines().map { l -> l.trim() }.filter { l -> l.isNotEmpty() } }
         n.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { out += it }
-        for (i in 0 until n.childCount) n.getChild(i)?.let { collectTexts(it, out, depth + 1) }
+        for (i in 0 until n.childCount) n.getChild(i)?.let { collectTexts(it, out, depth + 1, maxOut) }
     }
 
     /** 지금 화면의 구조를 글로 남깁니다(진단용). */
@@ -600,20 +606,20 @@ class ServeService : AccessibilityService() {
                     blinking = true
                     if ((System.currentTimeMillis() / 500) % 2 == 0L) {
                         c.drawRect(r, amberStroke)
-                        val h = minOf(28 * d, r.height() / 2.5f)
+                        val h = minOf(24 * d, r.height() / 3f)
                         val band = RectF(r.left, r.bottom - h, r.right, r.bottom)
                         c.drawRect(band, amberFill)
                         c.drawText("서빙 확인", band.centerX(), band.centerY() + text.textSize / 3, text)
                     }
                 } else if (i == 0) {
                     c.drawRect(r, redStroke)
-                    val h = minOf(28 * d, r.height() / 2.5f)
+                    val h = minOf(24 * d, r.height() / 3f)
                     val band = RectF(r.left, r.bottom - h, r.right, r.bottom)
                     c.drawRect(band, redFill)
                     c.drawText("다음 서빙", band.centerX(), band.centerY() + text.textSize / 3, text)
                 }
                 val rad = 13 * d
-                val cx = r.left + rad + 4 * d
+                val cx = r.right - rad - 4 * d
                 val cy = r.top + rad + 4 * d
                 badge.color = Color.parseColor(if (i == 0) "#C62828" else "#1E2430")
                 c.drawCircle(cx, cy, rad, badge)
@@ -639,7 +645,7 @@ class ServeService : AccessibilityService() {
                 visibleTables.filter { it.label in marked }.forEach { t ->
                     val r = RectF(t.bounds).apply { offset(-loc[0].toFloat(), -loc[1].toFloat()) }
                     c.drawRect(r, stroke)
-                    val h = minOf(28 * d, r.height() / 2.5f)
+                    val h = minOf(24 * d, r.height() / 3f)
                     val band = RectF(r.left, r.bottom - h, r.right, r.bottom)
                     c.drawRect(band, fill)
                     c.drawText("서빙완료", band.centerX(), band.centerY() + text.textSize / 3, text)

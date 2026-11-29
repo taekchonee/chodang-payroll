@@ -40,16 +40,25 @@ class KdsServer(context: Context, private val kitchen: Kitchen, private val anno
     fun start() {
         if (server != null) return
         thread(name = "kds-server", isDaemon = true) {
-            try {
-                val s = ServerSocket(PORT).also { server = it }
-                Diag.add("주방 화면 서버 시작 (포트 $PORT)")
-                while (!s.isClosed) {
-                    val c = try { s.accept() } catch (_: SocketException) { break }
-                    thread(isDaemon = true) { handle(c) }
+            var attempt = 0
+            while (server == null && attempt < 5) {
+                try {
+                    val s = ServerSocket().apply {
+                        reuseAddress = true
+                        bind(java.net.InetSocketAddress(PORT))
+                    }.also { server = it }
+                    Diag.add("주방 화면 서버 시작 (포트 $PORT)")
+                    while (!s.isClosed) {
+                        val c = try { s.accept() } catch (_: SocketException) { break }
+                        thread(isDaemon = true) { runCatching { handle(c) } }
+                    }
+                    break
+                } catch (e: Exception) {
+                    attempt++
+                    Diag.add("주방 화면 서버 오류($attempt): ${e.message}")
+                    server = null
+                    if (attempt < 5) runCatching { Thread.sleep(2000) }
                 }
-            } catch (e: Exception) {
-                Diag.add("주방 화면 서버 오류: ${e.message}")
-                server = null
             }
         }
     }
@@ -174,10 +183,12 @@ textarea{width:100%;box-sizing:border-box;height:110px;font-size:20px;border-rad
 &nbsp;&nbsp;<label><input type=checkbox id=cp checked style="width:20px;height:20px;vertical-align:-4px"> 직원 폰</label></div>
 <button id=go>보내기</button><div id=m></div>
 <script>
-async function send(x){x=x.trim();if(!x)return;m.textContent='보내는 중…';
+async function send(x){x=x.trim();if(!x)return;
 const to=cm.checked&&cp.checked?'both':cm.checked?'mini':cp.checked?'phones':'';if(!to){m.textContent='보낼 곳을 하나 이상 골라 주세요';return}
-try{const r=await fetch('/api/say?text='+encodeURIComponent(x)+'&to='+to,{method:'POST'});m.textContent=r.ok?'보냄: '+x:'실패'}catch(e){m.textContent='실패 (매장 와이파이인지 확인)'}}
-go.onclick=()=>{send(t.value);t.value=''};
+go.disabled=true;m.textContent='보내는 중…';
+try{const r=await fetch('/api/say?text='+encodeURIComponent(x)+'&to='+to,{method:'POST'});
+if(r.ok){m.textContent='보냄: '+x;t.value=''}else{m.textContent='실패'}}catch(e){m.textContent='실패 (매장 와이파이인지 확인)'}finally{go.disabled=false}}
+go.onclick=()=>send(t.value);
 </script></body></html>"""
     }
 

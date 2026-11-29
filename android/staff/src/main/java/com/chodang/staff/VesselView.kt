@@ -58,10 +58,12 @@ class VesselView(ctx: Context) : View(ctx) {
 
     override fun onDraw(c: Canvas) {
         if (items.isEmpty()) return
-        val gap = 22 * d
+        val compact = items.size >= 5
+        val gap = (if (compact) 12 else 22) * d
+        label.textSize = (if (compact) 10 else 12) * d
         val total = items.sumOf { units(it.type).toDouble() }.toFloat()
         // 1단위 폭: 화면 폭에 맞추되 너무 크지 않게
-        val unit = minOf((width - gap * (items.size - 1) - 8 * d) / total, (if (big) 110 else 74) * d)
+        val unit = minOf((width - gap * (items.size - 1) - 8 * d) / total, (if (big) 110 else 74) * d).coerceAtLeast(16 * d)
         var x = if (big) (width - unit * total) / 2 else 4 * d
         hits.clear()
         val top = rimH

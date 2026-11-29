@@ -31,7 +31,7 @@ class BusyMonitor {
             "공기밥", "면추가", "소주", "맥주", "음료", "지평막걸리", "막걸리",
             "반찬판매", "매실청", "모주", "젓갈", "고추장", "콜라", "사이다"
         ),
-        val setMinus: List<String> = listOf("세트할인", "할인", "세트"),
+        val setMinus: List<String> = listOf("세트할인", "할인"),
     )
 
     private val net = Executors.newSingleThreadExecutor()
@@ -119,7 +119,6 @@ class BusyMonitor {
             if (!busy) {
                 busy = true
                 if (lastAlert == 0L || now - lastAlert >= cfg.cooldownSec * 1000L) {
-                    lastAlert = now
                     sendWebhook(cfg.webhookUrl, light, recent, d5, d10, activeTables, now)
                 } else {
                     Diag.add("혼잡 다시 시작(${cfg.cooldownSec / 60}분 안이라 방송 안 함): 5분 ${d5}그릇, 10분 ${d10}그릇")
@@ -175,9 +174,10 @@ class BusyMonitor {
                 } catch (e: Exception) {
                     "실패 ${e.message}"
                 }
-                if (result.startsWith("응답")) break
+                if (result.startsWith("응답")) { lastAlert = now; break }
                 if (attempt < 3) runCatching { Thread.sleep(2000) }
             }
+            if (!result.startsWith("응답")) busy = false
             main.post { Diag.add("혼잡 방송: 5분 ${d5}그릇, 10분 ${d10}그릇 ($result)") }
         }
     }

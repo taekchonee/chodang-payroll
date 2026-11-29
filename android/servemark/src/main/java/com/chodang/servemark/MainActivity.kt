@@ -48,35 +48,44 @@ class MainActivity : Activity() {
         col.addView(status)
 
         val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row1.addView(button("접근성 설정 열기") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
-        row1.addView(button("5초 뒤 화면 구조 기록") {
+        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, 0) }
+        val lp = { LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) } }
+        row1.addView(button("접근성 설정") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }, lp())
+        row1.addView(button("화면 구조 기록") {
             val s = ServeService.instance ?: return@button toast("먼저 접근성에서 '서빙 표시'를 켜 주세요")
             toast("5초 안에 이지포스 화면으로 가 주세요")
             handler.postDelayed({ s.dumpTree() }, 5000)
-        })
+        }, lp())
         diagButton = button("") {
             marks.diagOverlay = !marks.diagOverlay
             ServeService.instance?.refresh()
         }
-        row1.addView(diagButton)
+        row1.addView(diagButton, lp())
         row1.addView(button("주방 방송 시험") {
             val s = ServeService.instance ?: return@button toast("먼저 접근성에서 '서빙 표시'를 켜 주세요")
             s.announcer.say("주방 방송 시험입니다")
             toast("매장주방홈미니에서 소리가 나는지 확인해 주세요")
-        })
+        }, lp())
+
         announceButton = button("") {
             val s = ServeService.instance ?: return@button
             s.announcer.enabled = !s.announcer.enabled
         }
-        row1.addView(announceButton)
+        row2.addView(announceButton, lp())
         menuButton = button("") {
             marks.announceMenu = !marks.announceMenu
             Diag.add("신규주문 메뉴 읽기: ${if (marks.announceMenu) "켬" else "끔"}")
         }
-        row1.addView(menuButton)
-        row1.addView(button("앱 업데이트") { runUpdate() })
-        row1.addView(button("표시 모두 지우기") { marks.clear(); ServeService.instance?.refresh() })
+        row2.addView(menuButton, lp())
+        row2.addView(button("앱 업데이트") { runUpdate() }, lp())
+        row2.addView(button("표시 모두 지우기") {
+            android.app.AlertDialog.Builder(this).setTitle("표시 모두 지우기")
+                .setMessage("모든 테이블의 '서빙완료' 표시를 지울까요?")
+                .setPositiveButton("지우기") { _, _ -> marks.clear(); ServeService.instance?.refresh() }
+                .setNegativeButton("취소", null).show()
+        }, lp())
         col.addView(row1)
+        col.addView(row2)
 
 
         info = TextView(this).apply { textSize = 14f; setTextColor(Color.parseColor("#374151")); setPadding(0, dp(12), 0, dp(4)) }

@@ -46,6 +46,12 @@ class AlertService : Service() {
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
         }
         fun stop(ctx: Context) { ctx.stopService(Intent(ctx, AlertService::class.java)) }
+
+        fun baseUrl(prefs: Prefs): String = prefs.activeBase.ifEmpty {
+            if (prefs.host.isNotEmpty()) "http://${prefs.host}:$PORT"
+            else if (prefs.extHost.isNotBlank() && prefs.extPort > 0) "http://${prefs.extHost.trim()}:${prefs.extPort}"
+            else ""
+        }
     }
 
     private val lock = Object()
@@ -124,25 +130,57 @@ class AlertService : Service() {
     private val navAttrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private val speakQueue = ArrayDeque<String>()
+    private var speaking = false
+    private var ttsErrors = 0
 
     /**
      * 다른 소리(유튜브 등)를 잠깐 멈추고 → 짧은 멜로디(쉬고 있던 블루투스 이어폰을 깨워 첫 글자 씹힘 방지)
-     * → 안내 읽기 → 끝나면 다른 소리 원래대로. 볼륨은 폰 볼륨 그대로.
+     * → 안내 읽기 → 끝나면 다른 소리 원래대로. 여러 문장이 와도 하나씩 순서대로 읽음.
      */
     fun speak(text: String) {
-        val t = tts ?: return
-        if (!ttsReady) return
+        main.post {
+            if (tts == null || !ttsReady) return@post
+            speakQueue.addLast(text)
+            if (!speaking) drainSpeak()
+        }
+    }
+
+    private fun drainSpeak() {
+        val t = tts
+        if (t == null || !ttsReady || speakQueue.isEmpty()) {
+            speaking = false
+            releaseFocus()
+            return
+        }
+        speaking = true
+        val next = speakQueue.removeFirst()
         val am = getSystemService(AudioManager::class.java)
-        if (Build.VERSION.SDK_INT >= 26) {
-            // 안내하는 동안 다른 앱(유튜브 등) 소리를 완전히 멈춤 → 끝나면 원래대로 (볼륨 자체는 건드리지 않음)
+        if (Build.VERSION.SDK_INT >= 26 && focus == null) {
             focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE).setAudioAttributes(navAttrs).build()
             am.requestAudioFocus(focus!!)
         }
         val chimeMs = playChime()
         main.postDelayed({
+            if (!running) { speaking = false; releaseFocus(); return@postDelayed }
             t.setSpeechRate(prefs.rate)
-            t.speak(text, TextToSpeech.QUEUE_ADD, null, "a" + System.nanoTime())
+            val rc = t.speak(next, TextToSpeech.QUEUE_FLUSH, null, "a" + System.nanoTime())
+            if (rc != TextToSpeech.SUCCESS) {
+                ttsErrors++
+                if (ttsErrors >= 2) { ttsErrors = 0; initTts() }
+                afterSpeak()
+            } else {
+                ttsErrors = 0
+            }
         }, chimeMs + 120L)
+    }
+
+    private fun releaseFocus() {
+        val am = getSystemService(AudioManager::class.java)
+        if (Build.VERSION.SDK_INT >= 26) {
+            focus?.let { runCatching { am.abandonAudioFocusRequest(it) } }
+            focus = null
+        }
     }
 
     /**
@@ -188,42 +226,83 @@ class AlertService : Service() {
     }
 
     private fun afterSpeak() {
-        val t = tts ?: return
-        if (t.isSpeaking) return
-        val am = getSystemService(AudioManager::class.java)
-        if (Build.VERSION.SDK_INT >= 26) focus?.let { am.abandonAudioFocusRequest(it) }
+        main.post {
+            val t = tts
+            if (t != null && t.isSpeaking) return@post
+            drainSpeak()
+        }
     }
 
-    // ---------------- 포스기 기다리기 ----------------
+    // ---------------- 포스기 기다리기 (와이파이 우선 → LTE 자동 전환) ----------------
 
     private fun loop() {
         var since = -1L
         var fails = 0
+        var backoffMs = 15_000L
+        var lastOkAt = 0L
         while (running) {
             val prefix = wifiPrefix()
-            if (prefix == null) { set("매장 밖 · 대기 중 (배터리 사용 없음)"); sleep(10 * 60_000); continue }
-            val host = prefs.host.takeIf { it.isNotEmpty() && it.startsWith("$prefix.") && alive(it) } ?: find(prefix)
-            if (host == null) { set("매장 밖 · 대기 중 (배터리 사용 없음)"); sleep(10 * 60_000); continue }
-            prefs.host = host
-            set("주방 알림 받는 중")
+            var base: String? = null
+            var viaLte = false
+            if (prefix != null) {
+                val host = prefs.host.takeIf { it.isNotEmpty() && it.startsWith("$prefix.") && aliveBase("http://$it:$PORT") } ?: find(prefix)
+                if (host != null) {
+                    prefs.host = host
+                    base = "http://$host:$PORT"
+                }
+            }
+            if (base == null && hasNetwork() && prefs.extHost.isNotBlank() && prefs.extPort > 0) {
+                val ext = "http://${prefs.extHost.trim()}:${prefs.extPort}"
+                if (aliveBase(ext)) { base = ext; viaLte = true }
+            }
+            if (base == null) {
+                prefs.activeBase = ""
+                since = -1L
+                set("포스기 대기 중 (와이파이·LTE)")
+                sleep(backoffMs)
+                backoffMs = (backoffMs * 2).coerceAtMost(120_000L)
+                continue
+            }
+            if (lastOkAt > 0L && System.currentTimeMillis() - lastOkAt > 90_000L) since = -1L
+            prefs.activeBase = base
+            backoffMs = 15_000L
+            set(if (viaLte) "주방 알림 받는 중 (LTE)" else "주방 알림 받는 중")
             try {
-                val j = get("http://$host:$PORT/api/announce?since=$since", 35_000)
+                val j = get("$base/api/announce?since=$since", 35_000)
                 val seq = j.optLong("seq", since)
                 val items = j.optJSONArray("items")
-                if (since >= 0 && items != null) for (i in 0 until items.length()) {
-                    val txt = items.getJSONObject(i).getString("text")
-                    speak(txt)
-                    sendLog("방송 읽음: $txt")
+                if (since >= 0 && items != null) {
+                    if (items.length() > 8) {
+                        sendLog("밀린 방송 ${items.length()}건 건너뜀")
+                    } else {
+                        for (i in 0 until items.length()) {
+                            val txt = items.getJSONObject(i).getString("text")
+                            speak(txt)
+                            sendLog("방송 읽음: $txt")
+                        }
+                    }
                 }
                 since = seq
                 fails = 0
+                lastOkAt = System.currentTimeMillis()
             } catch (e: Exception) {
                 fails++
                 if (fails == 3) sendLog("연결 끊김 (${e.message ?: "오류"})")
-                if (fails >= 3) { prefs.host = ""; fails = 0 }
+                if (fails >= 3) {
+                    if (!viaLte) prefs.host = ""
+                    prefs.activeBase = ""
+                    since = -1L
+                    fails = 0
+                }
                 sleep(5_000)
             }
         }
+    }
+
+    private fun hasNetwork(): Boolean {
+        val n = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(n) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
     /** 지금 와이파이에 붙어 있으면 그 주소 앞 3자리 (예: 192.168.0) */
@@ -239,13 +318,17 @@ class AlertService : Service() {
         set("포스기 찾는 중…")
         val found = AtomicReference<String?>(null)
         val pool = Executors.newFixedThreadPool(32)
-        (1..254).forEach { i -> pool.execute { if (found.get() == null && alive("$prefix.$i")) found.compareAndSet(null, "$prefix.$i") } }
+        (1..254).forEach { i -> pool.execute { if (found.get() == null && aliveBase("http://$prefix.$i:$PORT")) found.compareAndSet(null, "$prefix.$i") } }
         pool.shutdown()
-        pool.awaitTermination(30, TimeUnit.SECONDS)
+        pool.awaitTermination(15, TimeUnit.SECONDS)
+        pool.shutdownNow()
         return found.get()
     }
 
-    private fun alive(h: String) = runCatching { get("http://$h:$PORT/api/announce?since=-1", 1500).has("seq") }.getOrDefault(false)
+    private fun aliveBase(base: String) = runCatching {
+        val j = get("$base/api/announce?since=-1", 1500)
+        j.has("seq") && j.has("items")
+    }.getOrDefault(false)
 
     private fun get(url: String, readMs: Int): JSONObject = (URL(url).openConnection() as HttpURLConnection).run {
         connectTimeout = 800; readTimeout = readMs
@@ -262,11 +345,11 @@ class AlertService : Service() {
     }
 
     private fun sendLog(text: String) {
-        val h = prefs.host.ifEmpty { return }
+        val b = baseUrl(prefs).ifEmpty { return }
         thread(isDaemon = true) {
             runCatching {
                 val q = java.net.URLEncoder.encode(text, "UTF-8")
-                (URL("http://$h:$PORT/api/log?app=staff&msg=$q").openConnection() as HttpURLConnection).run {
+                (URL("$b/api/log?app=staff&msg=$q").openConnection() as HttpURLConnection).run {
                     requestMethod = "POST"; connectTimeout = 1000; readTimeout = 1500
                     responseCode; disconnect()
                 }
@@ -287,6 +370,9 @@ class Prefs(ctx: Context) {
     private val p = ctx.getSharedPreferences("staff", Context.MODE_PRIVATE)
     var on: Boolean get() = p.getBoolean("on", true); set(v) = p.edit().putBoolean("on", v).apply()
     var host: String get() = p.getString("host", "") ?: ""; set(v) = p.edit().putString("host", v).apply()
+    var extHost: String get() = p.getString("extHost", "taekchonee.iptime.org") ?: "taekchonee.iptime.org"; set(v) = p.edit().putString("extHost", v.trim()).apply()
+    var extPort: Int get() = p.getInt("extPort", 8080); set(v) = p.edit().putInt("extPort", v).apply()
+    var activeBase: String get() = p.getString("activeBase", "") ?: ""; set(v) = p.edit().putString("activeBase", v).apply()
     var engine: String get() = p.getString("engine", "") ?: ""; set(v) = p.edit().putString("engine", v).apply()
     var voice: String get() = p.getString("voice", "") ?: ""; set(v) = p.edit().putString("voice", v).apply()
     var rate: Float get() = p.getFloat("rate", 1.1f); set(v) = p.edit().putFloat("rate", v).apply()

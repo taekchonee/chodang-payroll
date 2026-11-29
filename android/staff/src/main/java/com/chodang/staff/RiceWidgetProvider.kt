@@ -39,6 +39,17 @@ class RiceWidgetProvider : AppWidgetProvider() {
 
     companion object {
         const val ACTION_RICE_REFRESH = "com.chodang.staff.ACTION_RICE_REFRESH"
+
+        fun refreshAll(ctx: Context) {
+            val mgr = AppWidgetManager.getInstance(ctx)
+            val ids = mgr.getAppWidgetIds(ComponentName(ctx, RiceWidgetProvider::class.java))
+            if (ids.isNotEmpty()) {
+                ctx.sendBroadcast(Intent(ctx, RiceWidgetProvider::class.java).apply {
+                    action = AppWidgetManager.ACTION_APPWIDGET_UPDATE
+                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids)
+                })
+            }
+        }
     }
 
     private data class PotDraw(val pct: Int, val cookingMin: Int? = null)
@@ -83,28 +94,35 @@ class RiceWidgetProvider : AppWidgetProvider() {
         val pending = goAsync()
         thread(isDaemon = true) {
             try {
-                val state = loadRiceState(ctx)
-                for (id in ids) {
-                    val opts = mgr.getAppWidgetOptions(id)
-                    val minW = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)
-                    val views = buildViews(ctx, state, compact = minW < 180)
-                    mgr.updateAppWidget(id, views)
+                runCatching {
+                    val state = loadRiceState(ctx)
+                    for (id in ids) {
+                        val opts = mgr.getAppWidgetOptions(id)
+                        val minW = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)
+                        val views = buildViews(ctx, state, compact = minW < 180)
+                        mgr.updateAppWidget(id, views)
+                    }
                 }
             } finally {
-                pending.finish()
+                runCatching { pending.finish() }
             }
         }
     }
 
     private fun loadRiceState(ctx: Context): RiceState? {
         val prefs = Prefs(ctx)
-        var raw = prefs.host.takeIf { it.isNotEmpty() }?.let { fetchSoup(it) }
-        if (raw == null) {
-            val prefix = wifiPrefix(ctx) ?: return null
-            val found = findHost(prefix) ?: return null
-            prefs.host = found
-            raw = fetchSoup(found) ?: return null
+        val candidates = linkedSetOf<String>()
+        if (prefs.activeBase.isNotEmpty()) candidates += prefs.activeBase
+        val prefix = wifiPrefix(ctx)
+        if (prefix != null && prefs.host.startsWith("$prefix.")) candidates += "http://${prefs.host}:${AlertService.PORT}"
+        if (prefs.extHost.isNotBlank() && prefs.extPort > 0) candidates += "http://${prefs.extHost.trim()}:${prefs.extPort}"
+
+        var raw: String? = null
+        for (base in candidates) {
+            raw = fetchSoupBase(base)
+            if (raw != null) break
         }
+        raw ?: return null
         val items = runCatching { JSONObject(raw).optJSONArray("items") }.getOrNull() ?: return null
         val rice = (0 until items.length())
             .map { items.getJSONObject(it) }
@@ -135,13 +153,14 @@ class RiceWidgetProvider : AppWidgetProvider() {
         )
     }
 
-    private fun fetchSoup(host: String, timeoutMs: Int = 2500): String? = runCatching {
-        (URL("http://$host:${AlertService.PORT}/api/soup").openConnection() as HttpURLConnection).run {
+    private fun fetchSoupBase(base: String, timeoutMs: Int = 2500): String? = runCatching {
+        (URL("$base/api/soup").openConnection() as HttpURLConnection).run {
             connectTimeout = timeoutMs
             readTimeout = timeoutMs
             try {
                 if (responseCode != 200) return@runCatching null
-                inputStream.bufferedReader().readText()
+                val txt = inputStream.bufferedReader().readText()
+                if (runCatching { JSONObject(txt).has("items") }.getOrDefault(false)) txt else null
             } finally {
                 disconnect()
             }
@@ -158,22 +177,6 @@ class RiceWidgetProvider : AppWidgetProvider() {
             ?.hostAddress?.substringBeforeLast('.')
     }
 
-    private fun findHost(prefix: String): String? {
-        val found = AtomicReference<String?>(null)
-        val pool = Executors.newFixedThreadPool(32)
-        (1..254).forEach { i ->
-            pool.execute {
-                val h = "$prefix.$i"
-                if (found.get() == null && fetchSoup(h, 900) != null) {
-                    found.compareAndSet(null, h)
-                }
-            }
-        }
-        pool.shutdown()
-        pool.awaitTermination(6, TimeUnit.SECONDS)
-        return found.get()
-    }
-
     private fun buildViews(ctx: Context, state: RiceState?, compact: Boolean): RemoteViews {
         val views = RemoteViews(ctx.packageName, R.layout.widget_rice)
         bindActions(ctx, views)
@@ -185,7 +188,7 @@ class RiceWidgetProvider : AppWidgetProvider() {
             views.setTextViewText(R.id.widget_remain, "연결 안 됨")
             views.setTextViewTextSize(R.id.widget_remain, TypedValue.COMPLEX_UNIT_SP, 17f)
             views.setTextColor(R.id.widget_remain, Color.parseColor("#6B7280"))
-            views.setTextViewText(R.id.widget_sub, if (compact) "와이파이 확인" else "매장 와이파이 확인 · ↻ 새로고침")
+            views.setTextViewText(R.id.widget_sub, if (compact) "연결 확인" else "와이파이·LTE 확인 · ↻ 새로고침")
             views.setTextColor(R.id.widget_sub, Color.parseColor("#6B7280"))
             views.setViewVisibility(R.id.widget_pots_img, View.GONE)
             return views

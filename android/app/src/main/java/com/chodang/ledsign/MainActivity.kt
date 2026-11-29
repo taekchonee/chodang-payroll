@@ -305,8 +305,26 @@ class MainActivity : Activity() {
         top.addView(TextView(ctx).apply { text = "다음 날 자동으로 풀림"; textSize = 12f; setTextColor(C.faint) })
         addView(top)
         val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(10), 0, 0) }
-        soldOutButton = bigButton { schedule.soldOutToday = !schedule.soldOutToday; onScheduleChanged() }
-        closedTodayButton = bigButton { schedule.closedToday = !schedule.closedToday; onScheduleChanged() }
+        soldOutButton = bigButton {
+            if (!schedule.soldOutToday) {
+                AlertDialog.Builder(ctx).setTitle("재료소진 조기마감")
+                    .setMessage("오늘 간판을 '재료소진 조기마감'으로 바꿀까요?")
+                    .setPositiveButton("바꾸기") { _, _ -> schedule.soldOutToday = true; onScheduleChanged() }
+                    .setNegativeButton("취소", null).show()
+            } else {
+                schedule.soldOutToday = false; onScheduleChanged()
+            }
+        }
+        closedTodayButton = bigButton {
+            if (!schedule.closedToday) {
+                AlertDialog.Builder(ctx).setTitle("오늘 임시 휴무")
+                    .setMessage("오늘 하루 간판을 휴무 문구로 바꿀까요?")
+                    .setPositiveButton("바꾸기") { _, _ -> schedule.closedToday = true; onScheduleChanged() }
+                    .setNegativeButton("취소", null).show()
+            } else {
+                schedule.closedToday = false; onScheduleChanged()
+            }
+        }
         row.addView(soldOutButton, LinearLayout.LayoutParams(0, dp(72), 1f).apply { rightMargin = dp(6) })
         row.addView(closedTodayButton, LinearLayout.LayoutParams(0, dp(72), 1f).apply { leftMargin = dp(6) })
         addView(row)
@@ -561,9 +579,11 @@ class MainActivity : Activity() {
             override fun onTextChanged(x: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun afterTextChanged(x: android.text.Editable?) = update()
         })
-        val swatches = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(12), 0, dp(12)) }
+        val swatches = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(10), 0, dp(10)) }
+        val row1 = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        val row2 = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, 0) }
         val dots = mutableListOf<View>()
-        LedColor.entries.forEach { lc ->
+        LedColor.entries.forEachIndexed { idx, lc ->
             val dot = View(ctx).apply {
                 setOnClickListener {
                     color = lc
@@ -573,8 +593,9 @@ class MainActivity : Activity() {
                 background = swatch(lc, lc == color)
             }
             dots += dot
-            swatches.addView(dot, LinearLayout.LayoutParams(dp(34), dp(34)).apply { rightMargin = dp(10) })
+            (if (idx < 4) row1 else row2).addView(dot, LinearLayout.LayoutParams(dp(32), dp(32)).apply { rightMargin = dp(8) })
         }
+        swatches.addView(row1); swatches.addView(row2)
         left.addView(hint("띄어쓰기 = 조금 띄우기,  | = 화면 나누기 (예: 재료소진|조기마감)"))
         left.addView(input)
         left.addView(subTitle("글자색").apply { setPadding(0, dp(8), 0, 0) })

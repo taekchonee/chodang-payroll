@@ -45,7 +45,7 @@ object RemoteConfig {
     fun batchPhrase(item: String, n: Int) = batchFormat.replace("{name}", batchNames[item] ?: item).replace("{n}", n.toString())
     fun menuShort(name: String, custom: Map<String, String> = emptyMap()): String {
         val merged = LinkedHashMap(menuShorts).apply { putAll(custom) }
-        return merged.entries.firstOrNull { name.contains(it.key) }?.value
+        return merged.entries.sortedByDescending { it.key.length }.firstOrNull { name.contains(it.key) }?.value
             ?: name.trim().firstOrNull()?.toString().orEmpty()
     }
     fun defaultMenuShorts(): Map<String, String> = LinkedHashMap(menuShorts)

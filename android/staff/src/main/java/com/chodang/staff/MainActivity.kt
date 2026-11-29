@@ -137,10 +137,10 @@ class MainActivity : Activity() {
         settingsView.visibility = if (on) View.VISIBLE else View.GONE
         tabs.visibility = if (on) View.GONE else View.VISIBLE
         showTab()
-        if (on && prefs.host.isNotEmpty()) {
-            val host = prefs.host
+        val base = AlertService.baseUrl(prefs)
+        if (on && base.isNotEmpty()) {
             thread {
-                val cur = runCatching { JSONObject(http("GET", "http://$host:${AlertService.PORT}/api/announce/menu")).optBoolean("on") }.getOrNull()
+                val cur = runCatching { JSONObject(http("GET", "$base/api/announce/menu")).optBoolean("on") }.getOrNull()
                 if (cur != null) handler.post { menuCheck.isChecked = cur }
             }
         }
@@ -164,18 +164,18 @@ class MainActivity : Activity() {
         return ScrollView(this).apply { addView(col) }
     }
 
-    private fun connected() = prefs.on && AlertService.status.contains("받는 중") && prefs.host.isNotEmpty()
+    private fun connected() = prefs.on && AlertService.status.contains("받는 중") && AlertService.baseUrl(prefs).isNotEmpty()
 
     private fun loadSoup() {
         if (showingSettings || tab != 0) return
-        if (!connected()) {
-            soupMsg.text = if (!prefs.on) "알림이 꺼져 있습니다. 위의 종을 눌러 켜 주세요." else "포스기와 연결되면 남은 양이 보입니다. (매장 와이파이)"
+        val base = AlertService.baseUrl(prefs)
+        if (!connected() || base.isEmpty()) {
+            soupMsg.text = if (!prefs.on) "알림이 꺼져 있습니다. 위의 종을 눌러 켜 주세요." else "포스기와 연결되면 남은 양이 보입니다. (와이파이·LTE)"
             if (lastSoup.isNotEmpty()) { lastSoup = ""; soupBox.removeAllViews() }
             return
         }
-        val host = prefs.host
         thread {
-            val s = runCatching { http("GET", "http://$host:${AlertService.PORT}/api/soup") }.getOrNull()
+            val s = runCatching { http("GET", "$base/api/soup") }.getOrNull()
             handler.post { if (s != null) showSoup(s) else soupMsg.text = "남은 양을 못 받았습니다. 잠시 뒤 다시 시도합니다." }
         }
     }
@@ -278,8 +278,16 @@ class MainActivity : Activity() {
             VesselView.Item("pot", pots!!.getInt(i), if (i == 0) "지금" else "${i + 1}솥", i == 0, "rice", idx = i)
         } + (0 until (cooking?.length() ?: 0)).map { i -> VesselView.Item("cook", 0, "짓는 중", false, "rice", "${cooking!!.getInt(i)}분") }
         val applyBtn = button("맞춤") {
-            val p = want; riceEdit = null
-            post("/api/rice/start?pots=$p", "rice", "공기밥 ${"%.1f".format(p)}솥으로 맞춤")
+            val p = want
+            confirm("공기밥 솥 수 맞춤", "현재 남은 밥을 ${"%.1f".format(p)}솥(약 ${(p * per).toInt()}공기)으로 맞출까요?", "네, 맞춤") {
+                riceEdit = null
+                post("/api/rice/start?pots=$p", "rice", "공기밥 ${"%.1f".format(p)}솥으로 맞춤")
+            }
+        }
+        val cancelEditBtn = button("취소") {
+            riceEdit = null
+            lastSoup = ""
+            loadSoup()
         }
         fun upd() {
             val editing = !started || riceEdit != null
@@ -290,10 +298,12 @@ class MainActivity : Activity() {
                     List(full) { VesselView.Item("pot", 100, "${it + 1}솥", false, "rice") })
                     .ifEmpty { listOf(VesselView.Item("pot", 0, "없음", false, "rice")) }
             } else pv.items = list
-            value.text = if (rem > 0) "${full}.${rem}솥" else "${full}솥"
+            val bowls = Math.round(want * per).toInt()
+            value.text = (if (rem > 0) "${full}.${rem}솥" else "${full}솥") + " (${bowls}공기)"
             val dark = editing
             applyBtn.setTextColor(Color.parseColor(if (dark) "#FFFFFF" else "#111827"))
             applyBtn.background = round(if (dark) "#111827" else "#FFFFFF", if (dark) "#111827" else "#D1D5DB")
+            cancelEditBtn.visibility = if (riceEdit != null) View.VISIBLE else View.GONE
         }
         pv.onLongPressItem = { item ->
             if (started && riceEdit == null) {
@@ -303,13 +313,20 @@ class MainActivity : Activity() {
         }
         card.addView(pv)
         if (started) card.addView(text("솥을 길게 누르면 % 를 고칠 수 있어요", 12f).apply { setTextColor(Color.parseColor("#6B7280")) })
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        row.addView(text("솥 수", 15f, bold = true).apply { setPadding(0, dp(8), dp(8), 0) })
-        row.addView(button("−") { want = (Math.round((want - 0.1) * 10) / 10.0).coerceAtLeast(0.0); riceEdit = want; upd() }, LinearLayout.LayoutParams(dp(56), ViewGroup.LayoutParams.WRAP_CONTENT))
-        row.addView(value, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { topMargin = dp(8) })
-        row.addView(button("+") { want = (Math.round((want + 0.1) * 10) / 10.0).coerceAtMost(8.0); riceEdit = want; upd() }, LinearLayout.LayoutParams(dp(56), ViewGroup.LayoutParams.WRAP_CONTENT))
-        row.addView(applyBtn, LinearLayout.LayoutParams(dp(72), ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) })
-        card.addView(row)
+        card.addView(value.apply { setPadding(0, dp(8), 0, dp(2)) })
+        val stepRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        fun stepBtn(t: String, delta: Double) = button(t) {
+            want = (Math.round((want + delta) * 10) / 10.0).coerceIn(0.0, 8.0); riceEdit = want; upd()
+        }
+        stepRow.addView(stepBtn("−1", -1.0), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(4) })
+        stepRow.addView(stepBtn("−0.1", -0.1), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(4) })
+        stepRow.addView(stepBtn("+0.1", 0.1), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(4) })
+        stepRow.addView(stepBtn("+1", 1.0), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(stepRow)
+        val actRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        actRow.addView(applyBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        actRow.addView(cancelEditBtn, LinearLayout.LayoutParams(dp(84), ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) })
+        card.addView(actRow)
         upd()
         if (!started) {
             card.addView(text("솥 수를 맞추면 그때부터 판매만큼 셉니다", 13f).apply { setTextColor(Color.parseColor("#6B7280")); setPadding(0, dp(6), 0, 0) })
@@ -372,13 +389,16 @@ class MainActivity : Activity() {
 
     /** 포스기에 보내고 화면 갱신 + 10초 되돌리기 띠 */
     private fun post(path: String, key: String, done: String) {
-        if (!connected()) return toast("포스기와 연결된 뒤에 할 수 있습니다")
-        val host = prefs.host
+        val base = AlertService.baseUrl(prefs)
+        if (!connected() || base.isEmpty()) return toast("포스기와 연결된 뒤에 할 수 있습니다")
         thread {
-            val s = runCatching { http("POST", "http://$host:${AlertService.PORT}$path") }.getOrNull()
+            val s = runCatching { http("POST", "$base$path") }.getOrNull()
             handler.post {
                 if (s == null || !JSONObject(s).optBoolean("ok")) toast("실패했습니다. 다시 눌러 주세요")
-                else { lastSoup = ""; showSoup(s); showUndo(done, key) }
+                else {
+                    lastSoup = ""; showSoup(s); showUndo(done, key)
+                    RiceWidgetProvider.refreshAll(this@MainActivity)
+                }
             }
         }
     }
@@ -405,12 +425,13 @@ class MainActivity : Activity() {
             setTextColor(Color.parseColor("#93C5FD")); setPadding(dp(12), dp(4), dp(4), dp(4))
             setOnClickListener {
                 handler.removeCallbacks(hideUndo); undoBar.visibility = View.GONE
-                val host = prefs.host; val k = undoKey
+                val base = AlertService.baseUrl(prefs); val k = undoKey
+                if (base.isEmpty()) return@setOnClickListener toast("연결 끊김")
                 thread {
-                    val s = runCatching { http("POST", "http://$host:${AlertService.PORT}/api/soup/undo?key=" + URLEncoder.encode(k, "UTF-8")) }.getOrNull()
+                    val s = runCatching { http("POST", "$base/api/soup/undo?key=" + URLEncoder.encode(k, "UTF-8")) }.getOrNull()
                     handler.post {
                         if (s == null || !JSONObject(s).optBoolean("ok")) toast("되돌리지 못했습니다 (시간이 지났거나 연결 끊김)")
-                        else { toast("되돌렸습니다"); lastSoup = ""; showSoup(s) }
+                        else { toast("되돌렸습니다"); lastSoup = ""; showSoup(s); RiceWidgetProvider.refreshAll(this@MainActivity) }
                     }
                 }
             }
@@ -421,7 +442,7 @@ class MainActivity : Activity() {
 
     private fun buildSay(): View {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(4), dp(16), dp(24)) }
-        col.addView(text("매장주방홈미니와 주방 직원 폰으로 보냅니다. 매장 와이파이에서만 됩니다.", 14f).apply { setTextColor(Color.parseColor("#6B7280")) })
+        col.addView(text("매장주방홈미니와 주방 직원 폰으로 보냅니다. (와이파이·LTE 지원)", 14f).apply { setTextColor(Color.parseColor("#6B7280")) })
         val input = EditText(this).apply { hint = "보낼 문구"; textSize = 18f; minLines = 2 }
         col.addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
         val toMini = CheckBox(this).apply { text = "홈미니"; textSize = 16f; isChecked = true }
@@ -435,10 +456,10 @@ class MainActivity : Activity() {
             if (t.isEmpty()) return@button
             val to = when { toMini.isChecked && toPhones.isChecked -> "both"; toMini.isChecked -> "mini"; toPhones.isChecked -> "phones"; else -> "" }
             if (to.isEmpty()) return@button toast("보낼 곳을 하나 이상 골라 주세요")
-            if (!connected()) return@button toast("포스기와 연결된 뒤에 보낼 수 있습니다 (종이 초록일 때)")
-            val host = prefs.host
+            val base = AlertService.baseUrl(prefs)
+            if (!connected() || base.isEmpty()) return@button toast("포스기와 연결된 뒤에 보낼 수 있습니다 (종이 초록일 때)")
             thread {
-                val ok = runCatching { http("POST", "http://$host:${AlertService.PORT}/api/say?text=" + URLEncoder.encode(t, "UTF-8") + "&to=" + to); true }.getOrDefault(false)
+                val ok = runCatching { http("POST", "$base/api/say?text=" + URLEncoder.encode(t, "UTF-8") + "&to=" + to); true }.getOrDefault(false)
                 handler.post { toast(if (ok) "보냄: $t" else "보내기 실패"); if (ok) input.setText("") }
             }
         }.apply { setTextColor(Color.WHITE); background = round("#1D9E75", "#1D9E75") })
@@ -449,7 +470,10 @@ class MainActivity : Activity() {
 
     private fun buildSettings(): View {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(4), dp(16), dp(28)) }
-        col.addView(text("설정", 20f, bold = true))
+        val topBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        topBar.addView(text("설정", 20f, bold = true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        topBar.addView(chip("← 돌아가기") { showSettings(false) })
+        col.addView(topBar)
         col.addView(text("이어폰을 끼고 위의 🎧 소리 확인을 눌러 들리는지 확인한 뒤 '확인 완료'를 눌러 주세요.", 14f).apply { setTextColor(Color.parseColor("#6B7280")); setPadding(0, dp(4), 0, 0) })
 
         col.addView(section("처음 한 번 설정"))
@@ -471,10 +495,10 @@ class MainActivity : Activity() {
             textSize = 15f
             setOnClickListener {
                 val on = isChecked
-                val host = prefs.host
-                if (host.isEmpty()) { isChecked = !on; return@setOnClickListener toast("포스기와 연결된 뒤에 바꿀 수 있습니다") }
+                val base = AlertService.baseUrl(prefs)
+                if (base.isEmpty()) { isChecked = !on; return@setOnClickListener toast("포스기와 연결된 뒤에 바꿀 수 있습니다") }
                 thread {
-                    val ok = runCatching { JSONObject(http("POST", "http://$host:${AlertService.PORT}/api/announce/menu?on=${if (on) 1 else 0}")).optBoolean("ok") }.getOrDefault(false)
+                    val ok = runCatching { JSONObject(http("POST", "$base/api/announce/menu?on=${if (on) 1 else 0}")).optBoolean("ok") }.getOrDefault(false)
                     handler.post {
                         if (!ok) { isChecked = !on; toast("변경 실패") }
                         else toast(if (on) "신규주문 메뉴 읽기 켜짐" else "신규주문 메뉴 읽기 꺼짐")
@@ -517,6 +541,25 @@ class MainActivity : Activity() {
             "• 매장 포스기 말고는 어디로도 정보를 보내지 않습니다.\n" +
             "• 확인: 설정 → 애플리케이션 → 주방 알림 → 권한 (알림 말고는 없음)"))
 
+        col.addView(section("외부(LTE) 접속"))
+        col.addView(text("매장 와이파이가 안 잡힐 때 공유기 포트포워딩 주소로 자동 전환합니다.", 13f).apply { setTextColor(Color.parseColor("#6B7280")) })
+        val extHostEd = EditText(this).apply { hint = "예: taekchonee.iptime.org"; setText(prefs.extHost); textSize = 15f; setSingleLine(true) }
+        val extPortEd = EditText(this).apply {
+            hint = "포트 (예: 8080)"; setText(if (prefs.extPort > 0) prefs.extPort.toString() else ""); textSize = 15f
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER; setSingleLine(true)
+        }
+        val extRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6), 0, 0) }
+        extRow.addView(extHostEd, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f))
+        extRow.addView(extPortEd, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(8) })
+        col.addView(extRow)
+        col.addView(button("LTE 접속 주소 저장") {
+            prefs.extHost = extHostEd.text.toString().trim()
+            prefs.extPort = extPortEd.text.toString().trim().toIntOrNull() ?: 0
+            prefs.activeBase = ""
+            AlertService.instance?.wake()
+            toast(if (prefs.extHost.isNotEmpty() && prefs.extPort > 0) "저장됨 (${prefs.extHost}:${prefs.extPort})" else "LTE 접속 사용 안 함")
+        })
+
         col.addView(section("앱"))
         col.addView(row(
             button("포스기 다시 찾기") { prefs.host = ""; AlertService.instance?.wake(); toast("다시 찾습니다") },
@@ -535,9 +578,22 @@ class MainActivity : Activity() {
     // ---------------- 종 칩·소리 확인 ----------------
 
     private fun toggleBell() {
-        prefs.on = !prefs.on
-        if (prefs.on) { startAlerts(); toast("알림 켬") } else { AlertService.stop(this); toast("알림 끔 (포스기 연결도 끊음)") }
-        lastSoup = ""; loadSoup()
+        if (prefs.on) {
+            if (isFinishing || isDestroyed) return
+            AlertDialog.Builder(this).setTitle("주방 알림 끄기")
+                .setMessage("알림을 끄면 주문 방송과 국/밥 알림도 함께 멈춥니다. 끌까요?")
+                .setPositiveButton("끄기") { _, _ ->
+                    prefs.on = false
+                    AlertService.stop(this)
+                    toast("알림 끔 (포스기 연결도 끊음)")
+                    lastSoup = ""; loadSoup(); refresh()
+                }
+                .setNegativeButton("유지", null).show()
+        } else {
+            prefs.on = true
+            startAlerts(); toast("알림 켬")
+            lastSoup = ""; loadSoup()
+        }
     }
 
     private fun soundCheck() {
@@ -660,11 +716,12 @@ class MainActivity : Activity() {
     private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_LONG).show()
 
     private fun editMenuShorts() {
-        val host = prefs.host
-        if (host.isEmpty()) return toast("포스기와 연결된 뒤에 바꿀 수 있습니다")
+        val base = AlertService.baseUrl(prefs)
+        if (base.isEmpty()) return toast("포스기와 연결된 뒤에 바꿀 수 있습니다")
         thread {
-            val res = runCatching { JSONObject(http("GET", "http://$host:${AlertService.PORT}/api/announce/shorts")).optJSONObject("shorts") }.getOrNull()
+            val res = runCatching { JSONObject(http("GET", "$base/api/announce/shorts")).optJSONObject("shorts") }.getOrNull()
             handler.post {
+                if (isFinishing || isDestroyed) return@post
                 if (res == null) return@post toast("포스기에서 축약어를 불러오지 못했습니다")
                 val defaults = linkedMapOf(
                     "초당순두부" to "초", "짬뽕순두부" to "짬", "제육불고기" to "제",
@@ -673,6 +730,9 @@ class MainActivity : Activity() {
                 )
                 res.keys().forEach { k -> defaults[k] = res.optString(k, defaults[k] ?: "") }
                 val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(10), dp(20), dp(10)) }
+                box.addView(text("메뉴 이름이 포함되면 아래 축약어로 읽습니다. (빈 칸이면 기본 첫 글자)", 12f).apply {
+                    setTextColor(Color.parseColor("#6B7280")); setPadding(0, 0, 0, dp(8))
+                })
                 val edits = linkedMapOf<String, EditText>()
                 defaults.forEach { (menu, shortVal) ->
                     val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(4), 0, dp(4)) }
@@ -693,7 +753,7 @@ class MainActivity : Activity() {
                         }
                         thread {
                             val ok = runCatching {
-                                JSONObject(http("POST", "http://$host:${AlertService.PORT}/api/announce/shorts?data=" + URLEncoder.encode(out.toString(), "UTF-8"))).optBoolean("ok")
+                                JSONObject(http("POST", "$base/api/announce/shorts?data=" + URLEncoder.encode(out.toString(), "UTF-8"))).optBoolean("ok")
                             }.getOrDefault(false)
                             handler.post { toast(if (ok) "축약어가 저장되었습니다" else "저장 실패") }
                         }
@@ -707,5 +767,5 @@ class MainActivity : Activity() {
 
 /** 폰을 켜거나 앱이 업데이트되면 다시 시작 */
 class BootReceiver : BroadcastReceiver() {
-    override fun onReceive(c: Context, i: Intent) { if (Prefs(c).on) AlertService.start(c) }
+    override fun onReceive(c: Context, i: Intent) { if (Prefs(c).on) runCatching { AlertService.start(c) } }
 }

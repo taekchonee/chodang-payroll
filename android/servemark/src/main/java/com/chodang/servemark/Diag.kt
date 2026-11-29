@@ -38,7 +38,8 @@ object Diag {
     @Synchronized fun add(app: String, line: String) {
         val stamp = timeFmt.format(Date())
         val tag = if (app == "servemark") "" else "[$app] "
-        val entry = "$stamp $tag$line"
+        val clean = line.replace('\n', ' ').replace('\r', ' ')
+        val entry = "$stamp $tag$clean"
         lines.addLast(entry)
         while (lines.size > MAX) lines.removeFirst()
         val dir = logDir ?: return
@@ -62,8 +63,8 @@ object Diag {
                     ?.sortedBy { it.name }?.takeLast(2).orEmpty()
                 val all = files.flatMap { it.readLines(Charsets.UTF_8) }
                 if (app.isNullOrBlank() || app == "all") all
-                else if (app == "servemark") all.filter { !it.contains("] ") || it.substringAfter(" ").startsWith("[servemark]") }
-                else all.filter { it.contains("[$app] ") }
+                else if (app == "servemark") all.filter { !Regex("^\\d{2}:\\d{2}:\\d{2} \\[").containsMatchIn(it) || Regex("^\\d{2}:\\d{2}:\\d{2} \\[servemark\\] ").containsMatchIn(it) }
+                else all.filter { Regex("^\\d{2}:\\d{2}:\\d{2} \\[" + Regex.escape(app) + "\\] ").containsMatchIn(it) }
             }.getOrNull()
         } else null
         val list = if (!fromFile.isNullOrEmpty()) fromFile.takeLast(limit) else recent(limit)

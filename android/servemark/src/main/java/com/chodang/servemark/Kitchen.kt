@@ -171,7 +171,7 @@ class Kitchen(context: Context) {
             }
             else if (needsCooking(added)) {
                 val kind = if (needsCooking(removed)) "change" else "add"
-                tickets += Ticket(nextId++, table, added, kind, start[table] ?: now).also { t ->
+                tickets += Ticket(nextId++, table, added, kind, now).also { t ->
                     added.forEach { (k, q) -> t.adds += Add(k, q, now) }
                     if (kind == "change") { t.cancelled.putAll(removed); t.cancelAt = now }
                 }
@@ -186,23 +186,26 @@ class Kitchen(context: Context) {
         return added.isNotEmpty()
     }
 
+    private val unserved = mutableSetOf<String>()
+
     /** 주문 전체 취소: 카드에 '주문 취소'를 잠깐 띄운 뒤 expire() 가 지움 */
     @Synchronized fun voidTable(table: String, now: Long) {
         if (tickets.any { it.table == table && it.voided == 0L }) ev("void")
         tickets.filter { it.table == table && it.voided == 0L }.forEach { it.voided = now }
-        lastItems.remove(table); start.remove(table)
+        lastItems.remove(table); start.remove(table); unserved.remove(table)
         save()
     }
 
     /** 결제로 테이블이 비었을 때(forget=true), 또는 홀에서 서빙완료 했을 때 → 조용히 삭제 */
     @Synchronized fun clearTable(table: String, forget: Boolean) {
         val changed = tickets.removeAll { it.table == table && it.voided == 0L }
-        if (forget) { lastItems.remove(table); start.remove(table) }
+        if (forget) { lastItems.remove(table); start.remove(table); unserved.remove(table) }
         if (changed || forget) save()
     }
 
-    /** 조리완료됐는데 아직 서빙 안 된 테이블이면 조리완료 시각(가장 이른 것), 아니면 0 */
+    /** 조리완료됐는데 아직 서빙 안 된 테이블이면 조리완료 시각(가장 이른 것), 아니면 0 (수동 해제 시 재자동완료 방지) */
     @Synchronized fun cookedWaiting(table: String): Long {
+        if (table in unserved) return 0L
         val mine = tickets.filter { it.table == table && it.voided == 0L && it.served == 0L }
         if (mine.isEmpty() || mine.any { it.cooked == 0L }) return 0L
         return mine.minOf { it.cooked }
@@ -210,12 +213,14 @@ class Kitchen(context: Context) {
 
     /** 홀 서빙완료: 그 테이블 주문표를 주방 화면에서 숨깁니다. */
     @Synchronized fun serve(table: String, now: Long) {
+        unserved.remove(table)
         tickets.filter { it.table == table && it.voided == 0L && it.served == 0L }.forEach { it.served = now }
         save()
     }
 
     /** 서빙완료 해제(잘못 누름): 숨겼던 주문표를 원래 자리로 되살립니다. */
     @Synchronized fun unserve(table: String) {
+        unserved += table
         tickets.filter { it.table == table && it.served > 0L }.forEach { it.served = 0L }
         save()
     }
@@ -243,7 +248,11 @@ class Kitchen(context: Context) {
     // ---------------- 주방에서 누름 ----------------
 
     @Synchronized fun cook(id: Long, now: Long) {
-        tickets.firstOrNull { it.id == id && it.cooked == 0L && it.voided == 0L }?.let { it.cooked = now; save() }
+        tickets.firstOrNull { it.id == id && it.cooked == 0L && it.voided == 0L }?.let {
+            unserved.remove(it.table)
+            it.cooked = now
+            save()
+        }
     }
 
     @Synchronized fun undo(id: Long) {
