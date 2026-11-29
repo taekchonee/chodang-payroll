@@ -282,6 +282,16 @@ header{
 }
 .it.dim .nm{color:var(--sub);font-weight:600}
 .it.dim .qty{background:#121822;border-color:#1E293B;color:var(--sub)}
+.it.pickable{cursor:pointer;transition:background .12s ease,opacity .12s ease}
+.it.pickable:active{background:rgba(255,255,255,.06)}
+.it .chk{width:24px;height:24px;margin-right:8px;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center}
+.it .chk svg{width:22px;height:22px}
+.it.item-done{opacity:.52}
+.it.item-done .nm{text-decoration:line-through;text-decoration-thickness:2.5px;color:#64748B}
+.it.item-done .qty{background:#121822;border-color:#1E293B;color:#64748B}
+.it.item-done .chk{color:#10B981}
+.it.item-keep{background:rgba(16,185,129,.10)}
+.it.item-keep .chk{color:#F59E0B}
 
 /* Partial Cancel / Void Items */
 .it.cx{background:rgba(239,68,68,.08)}
@@ -451,12 +461,18 @@ footer{
 </footer>
 <script>
 let lastCancel=0,state={tickets:[],low:[],batch:[],extra:[]},offset=0,lastOk=0,seen=null,audio=null,knownIds=new Set();
+const DONE_STORE='kds_done_items';
+let doneMap=(()=>{try{return JSON.parse(localStorage.getItem(DONE_STORE)||'{}')}catch(_){return{}}})();
+const saveDone=()=>{try{localStorage.setItem(DONE_STORE,JSON.stringify(doneMap))}catch(_){}};
+const getDoneSet=tid=>new Set(Array.isArray(doneMap[tid])?doneMap[tid]:[]);
+const setDoneSet=(tid,set)=>{if(set.size)doneMap[tid]=[...set];else delete doneMap[tid];saveDone()};
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const isLow=n=>state.low.some(k=>n.includes(k));
 const isExtra=n=>(state.extra||[]).some(k=>n.includes(k));
 const isBatch=n=>state.batch.some(k=>n.includes(k));
 const ICO_CHECK='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>';
+const ICO_DOT='<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="5"/></svg>';
 const ICO_ALERT='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>';
 const ICO_UNDO='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>';
 const ICO_DONE_EMPTY='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>';
@@ -500,6 +516,8 @@ function render(){
   const pri=t=>t.voided?0:(t.add?1:2);
   const open=state.tickets.filter(t=>!t.cooked||t.voided).sort((a,b)=>(pri(a)-pri(b))||(a.created-b.created));
   const done=state.tickets.filter(t=>t.cooked&&!t.voided).sort((a,b)=>b.cooked-a.cooked);
+  const openIds=new Set(open.filter(t=>!t.voided).map(t=>String(t.id)));
+  let pruned=false;Object.keys(doneMap).forEach(k=>{if(!openIds.has(k)){delete doneMap[k];pruned=true}});if(pruned)saveDone();
   $('cq').textContent=open.filter(t=>!t.voided).length;$('cs').textContent=done.length;
 
   const sum={},bt={};open.filter(t=>!t.voided).forEach(t=>t.items.forEach(([n,q])=>{if(isBatch(n)){sum[n]=(sum[n]||0)+q;(bt[n]=bt[n]||new Set()).add(t.table)}}));
@@ -511,12 +529,23 @@ function render(){
     const s=(now()-t.created)/1000,c=t.voided?'#EF4444':col(s,t.add),urg=!t.voided&&isUrgent(s);
     const tag=kindTag(t,rank);if(!t.voided&&!t.add)rank++;
     const addSum={};(t.adds||[]).forEach(([n,q])=>addSum[n]=(addSum[n]||0)+q);
-    const row=(n,q,at)=>'<div class="it'+(isBatch(n)?' batchy':'')+(isLow(n)?' dim':'')+'"><span class="nm">'+(at?'<span class="plus-mk">+</span>':'')+esc(n)+'</span><span class="qty">'+q+'</span></div>'+(at?'<div class="at-row"><span class="at" data-at="'+at+'">추가 +'+fmt((now()-at)/1000)+'</span></div>':'');
     const base=t.items.map(([n,q])=>[n,q-(addSum[n]||0)]).filter(([n,q])=>q>0&&!isExtra(n));
     const addRows=(t.adds||[]).filter(([n,q])=>q>0&&!isExtra(n));
+    const dSet=getDoneSet(t.id);
+    const validKeys=new Set([...base.map(([n])=>'b:'+n),...addRows.map(([n,,at])=>'a:'+n+':'+at)]);
+    const activeDoneCount=[...dSet].filter(k=>validKeys.has(k)).length;
+    const partialMode=activeDoneCount>0&&activeDoneCount<validKeys.size;
+    const row=(n,q,at,k)=>{
+      const isD=dSet.has(k),isK=partialMode&&!isD;
+      const cls='it pickable'+(isBatch(n)?' batchy':'')+(isLow(n)?' dim':'')+(isD?' item-done':(isK?' item-keep':''));
+      const mk=isD?'<span class="chk">'+ICO_CHECK+'</span>':(isK?'<span class="chk">'+ICO_DOT+'</span>':'');
+      return '<div class="'+cls+'" data-tid="'+t.id+'" data-key="'+esc(k)+'">'+mk+'<span class="nm">'+(at?'<span class="plus-mk">+</span>':'')+esc(n)+'</span><span class="qty">'+q+'</span></div>'+(at?'<div class="at-row"><span class="at" data-at="'+at+'">추가 +'+fmt((now()-at)/1000)+'</span></div>':'');
+    };
     const exts=t.items.filter(([n])=>isExtra(n)&&!n.includes('할인'));
     const items=t.voided?(t.items.concat(t.cancelled||[])).filter(([n])=>!isExtra(n)).map(([n,q])=>'<div class="it cx"><span class="nm">'+esc(n)+'</span><span class="qty">'+q+'</span></div>').join('')
-      :base.map(([n,q])=>row(n,q,0)).join('')+(addRows.length?'<div class="addsep"><span>추가 주문</span></div>'+addRows.map(([n,q,at])=>row(n,q,at)).join(''):'')+cxRows(t);
+      :base.map(([n,q])=>row(n,q,0,'b:'+n)).join('')+(addRows.length?'<div class="addsep"><span>추가 주문</span></div>'+addRows.map(([n,q,at])=>row(n,q,at,'a:'+n+':'+at)).join(''):'')+cxRows(t);
+    const remainCnt=Math.max(0,validKeys.size-activeDoneCount);
+    const btnLbl=partialMode?'남은 '+remainCnt+'개 완료':'조리완료';
     const cls='tk'+(t.voided?' void':(urg?' urgent':''))+(hadPrev&&!knownIds.has(t.id)?' tk-enter':'');
     return '<div class="'+cls+'"'+(t.voided?'':' data-c="'+t.created+'" data-a="'+(t.add?1:0)+'"')+'><div class="bar" style="background:'+c+'"></div>'+
       '<div class="top-wrap"><div class="top"><div><div class="tags">'+tag+moved(t)+'</div><div class="tno">'+esc(t.table)+'<small>번</small></div></div>'+
@@ -525,7 +554,7 @@ function render(){
       '<div class="items-scroll" data-id="'+t.id+'">'+items+
       (!t.voided&&exts.length?'<div class="ext">'+exts.map(([n,q])=>'<span class="ext-chip">'+esc(n)+'<b>'+q+'</b></span>').join('')+'</div>':'')+
       '<div style="height:8px"></div></div>'+
-      '<div class="foot-act">'+(t.voided?'<div class="voidmsg">'+ICO_ALERT+'<span>주문이 취소되었습니다</span></div>':'<button class="done" type="button" data-id="'+t.id+'">'+ICO_CHECK+'<span>조리완료</span></button>')+'</div></div>';
+      '<div class="foot-act">'+(t.voided?'<div class="voidmsg">'+ICO_ALERT+'<span>주문이 취소되었습니다</span></div>':'<button class="done" type="button" data-id="'+t.id+'">'+ICO_CHECK+'<span>'+btnLbl+'</span></button>')+'</div></div>';
   }).join(''):'<div class="empty"><div class="empty-ico">'+ICO_DONE_EMPTY+'</div><div class="empty-t">조리할 주문이 없습니다</div><div class="empty-s">새 주문이 들어오면 자동으로 표시됩니다</div></div>';
 
   knownIds=new Set(open.map(t=>t.id));
@@ -542,14 +571,32 @@ function render(){
   }).join('');
 }
 
+async function cookTicket(id,b){
+  const btn=b||document.querySelector('.done[data-id="'+id+'"]');
+  const orig=btn?btn.innerHTML:'';
+  if(btn){btn.disabled=true;btn.textContent='…'}
+  try{
+    const r=await fetch('/api/cook?id='+id,{method:'POST'});if(!r.ok)throw 0;
+    delete doneMap[id];saveDone();setTimeout(load,300);
+  }catch(_){if(btn){btn.disabled=false;btn.innerHTML=orig}}
+}
 document.addEventListener('click',async e=>{
-  const b=e.target.closest('.done'),u=e.target.closest('.undo');
-  if(b){
-    const orig=b.innerHTML;
-    b.disabled=true;b.textContent='…';
-    try{const r=await fetch('/api/cook?id='+b.dataset.id,{method:'POST'});if(!r.ok)throw 0;setTimeout(load,300)}
-    catch(_){b.disabled=false;b.innerHTML=orig}
+  const it=e.target.closest('.it.pickable[data-tid]'),b=e.target.closest('.done'),u=e.target.closest('.undo');
+  if(it){
+    const tid=it.dataset.tid,key=it.dataset.key;
+    const all=[...document.querySelectorAll('.it.pickable[data-tid="'+tid+'"]')].map(x=>x.dataset.key);
+    const set=getDoneSet(tid);
+    const active=all.filter(k=>set.has(k)).length;
+    if(active===0){
+      if(all.length<=1){cookTicket(tid);return}
+      all.forEach(k=>{if(k!==key)set.add(k)});
+    }else{
+      if(set.has(key))set.delete(key);else set.add(key);
+      if(all.every(k=>set.has(k))){cookTicket(tid);return}
+    }
+    setDoneSet(tid,set);render();return;
   }
+  if(b){cookTicket(b.dataset.id,b)}
   if(u){await fetch('/api/undo?id='+u.dataset.undo,{method:'POST'}).catch(()=>{});setTimeout(load,300)}
 });
 
