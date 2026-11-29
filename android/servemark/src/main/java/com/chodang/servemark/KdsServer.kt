@@ -209,6 +209,7 @@ class KdsServer(context: Context, private val kitchen: Kitchen, private val anno
                 } else {
                     lastCallOwnerAt = now
                     Diag.add("주방 → 사장님 호출")
+                    announcer.say("주방에서 사장님을 호출했습니다. 빨리 내려오세요.", mini = false, phones = true)
                     thread(name = "call-owner", isDaemon = true) {
                         runCatching {
                             val conn = (URL("http://192.168.0.45/api/webhook/chodang_call_owner").openConnection() as HttpURLConnection).apply {
