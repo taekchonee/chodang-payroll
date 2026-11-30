@@ -44,8 +44,8 @@ class KdsAnnouncer(private val ctx: Context, private val port: Int = 8080) {
     @Volatile private var loggedServerTtsUnavailable = false
 
     private val audioManager by lazy { ctx.applicationContext.getSystemService(AudioManager::class.java) }
-    private val mediaAttrs = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_MEDIA)
+    private val navAttrs = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
 
@@ -81,7 +81,7 @@ class KdsAnnouncer(private val ctx: Context, private val port: Int = 8080) {
                     if (status == TextToSpeech.SUCCESS) {
                         val e = engineRef ?: tts
                         val langRc = runCatching { e?.setLanguage(Locale.KOREAN) }.getOrNull()
-                        runCatching { e?.setAudioAttributes(mediaAttrs) }
+                        runCatching { e?.setAudioAttributes(navAttrs) }
                         runCatching { e?.setSpeechRate(speechRate.coerceIn(0.5f, 2.0f)) }
                         ttsReady = true
                         val vol = runCatching {
@@ -149,36 +149,52 @@ class KdsAnnouncer(private val ctx: Context, private val port: Int = 8080) {
     }
 
     private fun playLoop() {
+        var activeFocus: AudioFocusRequest? = null
+        var hasFocus = false
         while (running) {
-            val text = try { queue.poll(1, TimeUnit.SECONDS) } catch (_: Exception) { null } ?: continue
-            val focusReq = requestFocus()
-            try {
-                // 블루투스 스피커(홈미니) 절전 깨우기: 마지막 재생 후 5초 이상 지났으면 미세 무음 펄스 0.28초 선행
+            val text = try {
+                queue.poll(if (hasFocus) 350 else 1000, TimeUnit.MILLISECONDS)
+            } catch (_: Exception) { null }
+            if (text == null) {
+                if (hasFocus) {
+                    abandonFocus(activeFocus)
+                    activeFocus = null
+                    hasFocus = false
+                }
+                continue
+            }
+            if (!hasFocus) {
+                activeFocus = requestFocus()
+                hasFocus = true
+                // 재생 중인 미디어가 완전히 일시정지되고 블루투스 스피커가 깨어날 여유 확보
                 if (System.currentTimeMillis() - lastSpokeAt > 5_000L) {
                     wakeBluetoothStream()
+                } else {
+                    runCatching { Thread.sleep(150) }
                 }
-                val played = playViaServerTts(text)
-                if (!played) {
-                    playViaLocalTts(text)
-                }
-                lastSpokeAt = System.currentTimeMillis()
-            } finally {
-                abandonFocus(focusReq)
             }
+            val played = playViaServerTts(text)
+            if (!played) {
+                playViaLocalTts(text)
+            }
+            lastSpokeAt = System.currentTimeMillis()
+        }
+        if (hasFocus) {
+            abandonFocus(activeFocus)
         }
     }
 
     private fun requestFocus(): AudioFocusRequest? {
         return runCatching {
             if (Build.VERSION.SDK_INT >= 26) {
-                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                    .setAudioAttributes(mediaAttrs)
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                    .setAudioAttributes(navAttrs)
                     .build()
                 audioManager.requestAudioFocus(req)
                 req
             } else {
                 @Suppress("DEPRECATION")
-                audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
                 null
             }
         }.getOrNull()
@@ -204,7 +220,7 @@ class KdsAnnouncer(private val ctx: Context, private val port: Int = 8080) {
                 (Math.sin(2.0 * Math.PI * 200.0 * i / sampleRate) * 0.002 * Short.MAX_VALUE).toInt().toShort()
             }
             val track = AudioTrack.Builder()
-                .setAudioAttributes(mediaAttrs)
+                .setAudioAttributes(navAttrs)
                 .setAudioFormat(
                     AudioFormat.Builder()
                         .setSampleRate(sampleRate)
@@ -276,7 +292,7 @@ class KdsAnnouncer(private val ctx: Context, private val port: Int = 8080) {
         var mp: MediaPlayer? = null
         return try {
             mp = MediaPlayer().apply {
-                setAudioAttributes(mediaAttrs)
+                setAudioAttributes(navAttrs)
                 setDataSource(file.absolutePath)
                 setOnCompletionListener {
                     completed.set(true)
@@ -337,7 +353,7 @@ class KdsAnnouncer(private val ctx: Context, private val port: Int = 8080) {
         val params = Bundle().apply {
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
         }
-        runCatching { engine.setAudioAttributes(mediaAttrs) }
+        runCatching { engine.setAudioAttributes(navAttrs) }
         engine.setSpeechRate(speechRate.coerceIn(0.5f, 2.0f))
         val rc = engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, uttId)
         if (rc != TextToSpeech.SUCCESS) {
