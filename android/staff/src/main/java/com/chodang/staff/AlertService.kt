@@ -242,7 +242,9 @@ class AlertService : Service() {
                     true
                 }
                 prepare()
-                start()
+                val speed = prefs.rate.coerceIn(0.5f, 2.0f)
+                runCatching { playbackParams = playbackParams.setSpeed(speed) }
+                if (!isPlaying) start()
             }
             mediaPlayer = mp
             true
@@ -463,6 +465,12 @@ class AlertService : Service() {
             set(if (viaLte) "주방 알림 받는 중 (LTE)" else "주방 알림 받는 중")
             try {
                 val j = get("$base/api/announce?since=$since", 35_000)
+                if (j.has("rate")) {
+                    val srvRate = j.optDouble("rate", -1.0).toFloat()
+                    if (srvRate in 0.5f..2.0f && kotlin.math.abs(srvRate - prefs.rate) >= 0.05f) {
+                        prefs.rate = srvRate
+                    }
+                }
                 val seq = j.optLong("seq", since)
                 val items = j.optJSONArray("items")
                 if (since >= 0 && items != null) {
@@ -576,7 +584,7 @@ class Prefs(ctx: Context) {
     var activeBase: String get() = p.getString("activeBase", "") ?: ""; set(v) = p.edit().putString("activeBase", v).apply()
     var engine: String get() = p.getString("engine", "") ?: ""; set(v) = p.edit().putString("engine", v).apply()
     var voice: String get() = p.getString("voice", "") ?: ""; set(v) = p.edit().putString("voice", v).apply()
-    var rate: Float get() = p.getFloat("rate", 1.1f); set(v) = p.edit().putFloat("rate", v).apply()
+    var rate: Float get() = p.getFloat("rate", 1.2f).coerceIn(0.5f, 2.0f); set(v) = p.edit().putFloat("rate", v.coerceIn(0.5f, 2.0f)).apply()
     /** 설정 화면에서 '확인 완료'를 한 번 눌렀는지 */
     var setupDone: Boolean get() = p.getBoolean("setupDone", false); set(v) = p.edit().putBoolean("setupDone", v).apply()
     /** 음성 모드: "auto" (고급 AI 여성 음성 자동 + 폴백) / "device" (폰 기본 음성만) */

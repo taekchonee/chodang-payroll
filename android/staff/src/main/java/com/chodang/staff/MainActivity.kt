@@ -80,8 +80,10 @@ class MainActivity : Activity() {
     private lateinit var baljuSettingsRow: View
     private lateinit var voiceText: TextView
     private lateinit var rateText: TextView
+    private lateinit var rateBar: SeekBar
 
     private var showingSettings = false
+    private var previewMode = false
     private var loadedBase = ""
     private var usingFallback = false
     private var remoteFailedBase = ""
@@ -117,6 +119,17 @@ class MainActivity : Activity() {
             }
         }
         prefs = Prefs(this)
+        previewMode = PreviewPosServer.isPreviewEnvironment()
+        if (previewMode) {
+            PreviewPosServer.start(this)
+            val sp = getSharedPreferences("preview_state", Context.MODE_PRIVATE)
+            if (!sp.getBoolean("init", false)) {
+                prefs.on = true
+                prefs.ownerMode = true
+                prefs.setupDone = true
+                sp.edit().putBoolean("init", true).apply()
+            }
+        }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -144,7 +157,7 @@ class MainActivity : Activity() {
         showSettings(needsSetup())
         loadStaffPage(force = true)
         handleLaunchIntent(intent)
-        if (prefs.on) startAlerts()
+        if (prefs.on && !previewMode) startAlerts()
         refresh()
     }
 
@@ -167,9 +180,12 @@ class MainActivity : Activity() {
             prefs = prefs,
             webView = wv,
             isConnected = { connected() },
+            getActiveBaseUrl = { activeBaseUrl() },
+            getAlertStatusText = { alertStatusText() },
+            previewMode = previewMode,
             onEnableAlerts = {
                 prefs.on = true
-                startAlerts()
+                if (!previewMode) startAlerts()
                 toast("알림 켬")
                 refresh()
             },
@@ -223,7 +239,7 @@ class MainActivity : Activity() {
     }
 
     private fun loadStaffPage(force: Boolean = false) {
-        val base = if (connected()) AlertService.baseUrl(prefs).trimEnd('/') else ""
+        val base = if (connected()) activeBaseUrl().trimEnd('/') else ""
         if (canTryRemote(base, force)) {
             if (force || usingFallback || loadedBase != base) {
                 usingFallback = false
@@ -394,7 +410,15 @@ class MainActivity : Activity() {
 
     // ---------------- 화면 전환 & 상태 ----------------
 
-    private fun connected() = prefs.on && AlertService.status.contains("받는 중") && AlertService.baseUrl(prefs).isNotEmpty()
+    private fun activeBaseUrl(): String =
+        if (previewMode) PreviewPosServer.BASE_URL else AlertService.baseUrl(prefs)
+
+    private fun alertStatusText(): String =
+        if (previewMode) (if (prefs.on) "포스 연결 시뮬레이션 받는 중" else "꺼짐") else AlertService.status
+
+    private fun connected() =
+        if (previewMode) prefs.on
+        else prefs.on && AlertService.status.contains("받는 중") && AlertService.baseUrl(prefs).isNotEmpty()
 
     private fun syncOwnerFeatures() {
         val owner = prefs.ownerMode
@@ -415,11 +439,21 @@ class MainActivity : Activity() {
         mainAppBar.visibility = if (on) View.GONE else View.VISIBLE
         webView.visibility = if (on) View.GONE else View.VISIBLE
         refreshSetupCard()
-        val base = AlertService.baseUrl(prefs)
+        val base = activeBaseUrl()
         if (on && base.isNotEmpty()) {
             thread {
                 val cur = runCatching { JSONObject(http("GET", "$base/api/announce/menu")).optBoolean("on") }.getOrNull()
                 if (cur != null) handler.post { menuSwitch.isChecked = cur }
+                val srvRate = runCatching { JSONObject(http("GET", "$base/api/tts/rate")).optDouble("rate", -1.0).toFloat() }.getOrNull()
+                if (srvRate != null && srvRate in 0.5f..2.0f) {
+                    handler.post {
+                        prefs.rate = srvRate
+                        if (::rateBar.isInitialized) {
+                            rateBar.progress = kotlin.math.round((srvRate - 0.5f) * 10f).toInt().coerceIn(0, 15)
+                        }
+                        refresh()
+                    }
+                }
             }
         }
     }
@@ -431,6 +465,7 @@ class MainActivity : Activity() {
         getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
 
     private fun needsSetup(): Boolean {
+        if (previewMode) return false
         if (!prefs.setupDone) return true
         if (!hasNotificationPermission()) return true
         return !isBatteryUnrestricted()
@@ -544,7 +579,7 @@ class MainActivity : Activity() {
         menuSwitch = UiKit.styledSwitch(this).apply {
             setOnClickListener {
                 val on = isChecked
-                val base = AlertService.baseUrl(prefs)
+                val base = activeBaseUrl()
                 if (base.isEmpty()) {
                     isChecked = !on
                     return@setOnClickListener toast("포스기와 연결된 뒤에 바꿀 수 있습니다")
@@ -584,7 +619,7 @@ class MainActivity : Activity() {
         val voiceAccordion = UiKit.accordionSection(
             ctx = this,
             title = "목소리 · 알림음",
-            subtitle = "AI 여성 음성, 알림음 스타일, 폰 음성 속도",
+            subtitle = "AI 여성 음성, 알림음, 폰·주방 스피커 공통 속도",
             iconRes = R.drawable.ic_volume,
             initiallyExpanded = false
         ) { voiceCard ->
@@ -694,6 +729,54 @@ class MainActivity : Activity() {
             }
             voiceCard.addView(chimeSeg, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
+            voiceCard.addView(UiKit.divider(this, marginV = 14))
+
+            val rateHeader = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            rateHeader.addView(UiKit.text(this, "음성 속도 (폰 · 주방 스피커 공통)", 14.5f, UiColors.TEXT_PRIMARY, bold = true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            rateText = UiKit.badge(this, "", UiColors.PRIMARY_SOFT_BG, UiColors.PRIMARY_PRESSED, UiColors.PRIMARY_LIGHT)
+            rateHeader.addView(rateText)
+            voiceCard.addView(rateHeader)
+
+            voiceCard.addView(
+                UiKit.text(this, "변경하면 이 폰(AI·기본 음성)과 주방 스피커·다른 직원 폰까지 같은 속도로 맞춰집니다.", 12f, UiColors.TEXT_SECONDARY).apply {
+                    setPadding(0, dp(3), 0, dp(8))
+                    setLineSpacing(0f, 1.25f)
+                }
+            )
+
+            rateBar = UiKit.styledSeekBar(this, maxVal = 15, initialProgress = kotlin.math.round((prefs.rate - 0.5f) * 10f).toInt().coerceIn(0, 15)).apply {
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(s: SeekBar?, v: Int, fromUser: Boolean) {
+                        if (fromUser) {
+                            prefs.rate = (0.5f + v / 10f).coerceIn(0.5f, 2.0f)
+                            refresh()
+                        }
+                    }
+                    override fun onStartTrackingTouch(s: SeekBar?) {}
+                    override fun onStopTrackingTouch(s: SeekBar?) {
+                        val next = prefs.rate
+                        val base = activeBaseUrl()
+                        if (base.isEmpty()) {
+                            toast("이 폰에 %.1f배 적용됨 (포스 연결 시 스피커에도 반영)".format(Locale.US, next))
+                            return
+                        }
+                        thread {
+                            val ok = runCatching {
+                                JSONObject(http("POST", "$base/api/tts/rate?rate=%.2f".format(Locale.US, next))).optBoolean("ok")
+                            }.getOrDefault(false)
+                            handler.post {
+                                if (ok) toast("음성 속도 %.1f배 적용 (폰 · 주방 스피커 공통)".format(Locale.US, next))
+                                else toast("이 폰에만 %.1f배 적용됨 (포스기 업데이트 필요)".format(Locale.US, next))
+                            }
+                        }
+                    }
+                })
+            }
+            voiceCard.addView(rateBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
             voiceCard.addView(
                 UiKit.button(this, "현재 목소리 · 알림음 미리 듣기", UiKit.ButtonStyle.TONAL_PRIMARY, iconRes = R.drawable.ic_volume, minHeightDp = 46, textSizeSp = 14f) {
                     AlertService.instance?.speak("신규주문, 제육 2개 추가") ?: toast("먼저 알림을 켜 주세요")
@@ -727,34 +810,6 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(8) }
             )
             voiceCard.addView(vBtnRow)
-
-            val rateHeader = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = dp(14)
-                }
-            }
-            rateHeader.addView(UiKit.text(this, "폰 음성 속도", 14.5f, UiColors.TEXT_PRIMARY, bold = true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            rateText = UiKit.badge(this, "", UiColors.PRIMARY_SOFT_BG, UiColors.PRIMARY_PRESSED, UiColors.PRIMARY_LIGHT)
-            rateHeader.addView(rateText)
-            voiceCard.addView(rateHeader)
-
-            val rateBar = UiKit.styledSeekBar(this, maxVal = 15, initialProgress = ((prefs.rate - 0.5f) * 10).toInt().coerceIn(0, 15)).apply {
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(s: SeekBar?, v: Int, fromUser: Boolean) {
-                        if (fromUser) {
-                            prefs.rate = 0.5f + v / 10f
-                            refresh()
-                        }
-                    }
-                    override fun onStartTrackingTouch(s: SeekBar?) {}
-                    override fun onStopTrackingTouch(s: SeekBar?) {}
-                })
-            }
-            voiceCard.addView(rateBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(8)
-            })
         }
         voiceAccordion.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(14)
@@ -980,7 +1035,7 @@ class MainActivity : Activity() {
                 .show()
         } else {
             prefs.on = true
-            startAlerts()
+            if (!previewMode) startAlerts()
             toast("알림 켬")
             refresh()
         }
@@ -1047,11 +1102,15 @@ class MainActivity : Activity() {
     }
 
     private fun refresh() {
-        val s = AlertService.status
+        val s = alertStatusText()
         when {
             !prefs.on -> {
                 statusPill.setState("꺼짐", UiColors.TEXT_MUTED, UiColors.BG_SUBTLE, UiColors.TEXT_SECONDARY)
                 UiKit.updateIconButton(bellBtn, R.drawable.ic_bell_off, UiColors.TEXT_MUTED, UiColors.BG_SUBTLE, desc = "알림 꺼짐 · 눌러서 켜기")
+            }
+            previewMode -> {
+                statusPill.setState("Wi-Fi · 가상", UiColors.SUCCESS, UiColors.SUCCESS_SOFT_BG, UiColors.SUCCESS_TEXT)
+                UiKit.updateIconButton(bellBtn, R.drawable.ic_bell, UiColors.PRIMARY, UiColors.SUCCESS_SOFT_BG, UiColors.PRIMARY_LIGHT, desc = s)
             }
             s.contains("받는 중") && s.contains("LTE") -> {
                 statusPill.setState("LTE", UiColors.LTE_DOT, UiColors.LTE_SOFT_BG, UiColors.LTE_TEXT)
@@ -1075,7 +1134,7 @@ class MainActivity : Activity() {
         if (showingSettings) refreshSetupCard()
 
         // 포스기 연결 확보/주소 변경 시 자동으로 원격 `/staff` 로드(5분 자동 갱신 적용)
-        val activeBase = if (connected()) AlertService.baseUrl(prefs).trimEnd('/') else ""
+        val activeBase = if (connected()) activeBaseUrl().trimEnd('/') else ""
         if (canTryRemote(activeBase, force = false) && (usingFallback || loadedBase != activeBase)) {
             loadStaffPage()
         }

@@ -66,4 +66,9 @@ class Marks(context: Context) {
     var targetPackage: String
         get() = prefs.getString("target", "") ?: ""
         set(v) { prefs.edit().putString("target", v).apply() }
+
+    /** 폰 · 주방 스피커 공통 음성 속도 (0.5~2.0배, 기본 1.2배) */
+    var ttsRate: Float
+        get() = prefs.getFloat("tts_rate", 1.2f).coerceIn(0.5f, 2.0f)
+        set(v) { prefs.edit().putFloat("tts_rate", v.coerceIn(0.5f, 2.0f)).apply() }
 }

@@ -104,6 +104,12 @@ class ServeService : AccessibilityService() {
                     Diag.add("메뉴 축약어 저장 (${o.length()}개)")
                     true
                 }.getOrDefault(false)
+            },
+            getTtsRate = { marks.ttsRate },
+            setTtsRate = { r ->
+                val clamped = r.coerceIn(0.5f, 2.0f)
+                marks.ttsRate = clamped
+                Diag.add("공통 음성 속도: ${"%.1f".format(java.util.Locale.US, clamped)}배")
             }
         ) { overlay?.invalidate() }.also { it.start() }
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager

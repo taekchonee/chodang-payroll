@@ -28,6 +28,7 @@ class KdsAnnouncer(private val ctx: Context, private val port: Int = 8080) {
 
     @Volatile private var running = false
     @Volatile private var currentHost: String? = null
+    @Volatile private var speechRate: Float = 1.2f
     private val queue = LinkedBlockingQueue<String>()
     private var tts: TextToSpeech? = null
     @Volatile private var ttsReady = false
@@ -54,7 +55,7 @@ class KdsAnnouncer(private val ctx: Context, private val port: Int = 8080) {
             tts = TextToSpeech(ctx.applicationContext) { status ->
                 if (status == TextToSpeech.SUCCESS) {
                     tts?.language = Locale.KOREAN
-                    tts?.setSpeechRate(1.05f)
+                    tts?.setSpeechRate(speechRate)
                     ttsReady = true
                 }
             }
@@ -79,6 +80,10 @@ class KdsAnnouncer(private val ctx: Context, private val port: Int = 8080) {
                     val body = conn.inputStream.bufferedReader().readText()
                     conn.disconnect()
                     val obj = JSONObject(body)
+                    if (obj.has("rate")) {
+                        val r = obj.optDouble("rate", speechRate.toDouble()).toFloat()
+                        if (r in 0.5f..2.0f) speechRate = r
+                    }
                     val nextId = if (obj.has("seq")) obj.optLong("seq", lastId) else obj.optLong("last", lastId)
                     val arr = obj.optJSONArray("items")
                     if (lastId >= 0 && arr != null) {
@@ -141,7 +146,9 @@ class KdsAnnouncer(private val ctx: Context, private val port: Int = 8080) {
                 setOnCompletionListener { latch.countDown() }
                 setOnErrorListener { _, _, _ -> latch.countDown(); true }
                 prepare()
-                start()
+                val rate = speechRate.coerceIn(0.5f, 2.0f)
+                runCatching { playbackParams = playbackParams.setSpeed(rate) }
+                if (!isPlaying) start()
             }
             latch.await(20, TimeUnit.SECONDS)
             runCatching { mp.release() }
@@ -167,6 +174,7 @@ class KdsAnnouncer(private val ctx: Context, private val port: Int = 8080) {
         val params = Bundle().apply {
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
         }
+        engine.setSpeechRate(speechRate.coerceIn(0.5f, 2.0f))
         engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, uttId)
         latch.await(15, TimeUnit.SECONDS)
     }

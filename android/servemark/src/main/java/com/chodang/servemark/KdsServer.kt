@@ -34,7 +34,20 @@ import kotlin.concurrent.thread
  *  POST /api/log?app=&msg= → 다른 앱(간판·주방·알림) 원격 로그 접수
  *  GET  /api/tts?text=&voice= → 고급 여성 TTS 오디오 프록시 + 메모리 LRU 캐시
  */
-class KdsServer(context: Context, private val kitchen: Kitchen, private val announcer: Announcer, private val soup: Soup, private val busy: BusyMonitor, private val getMenu: () -> Boolean, private val setMenu: (Boolean) -> Unit, private val getShorts: () -> String, private val setShorts: (String) -> Boolean, private val onChange: () -> Unit) {
+class KdsServer(
+    context: Context,
+    private val kitchen: Kitchen,
+    private val announcer: Announcer,
+    private val soup: Soup,
+    private val busy: BusyMonitor,
+    private val getMenu: () -> Boolean,
+    private val setMenu: (Boolean) -> Unit,
+    private val getShorts: () -> String,
+    private val setShorts: (String) -> Boolean,
+    private val getTtsRate: () -> Float = { 1.2f },
+    private val setTtsRate: (Float) -> Unit = {},
+    private val onChange: () -> Unit
+) {
 
     companion object {
         const val PORT = 8080
@@ -242,7 +255,9 @@ class KdsServer(context: Context, private val kitchen: Kitchen, private val anno
                 sock.soTimeout = 40_000
                 val since = q("since")?.toLongOrNull() ?: -1L
                 val ip = sock.inetAddress?.hostAddress ?: "?"
-                send(sock, 200, "application/json; charset=utf-8", announcer.poll(since, ip, 25_000).toString().toByteArray())
+                val res = announcer.poll(since, ip, 25_000)
+                res.put("rate", getTtsRate().toDouble())
+                send(sock, 200, "application/json; charset=utf-8", res.toString().toByteArray())
             }
             method == "GET" && path == "/api/diag" -> {
                 val appFilter = q("app")
@@ -315,6 +330,20 @@ class KdsServer(context: Context, private val kitchen: Kitchen, private val anno
                     send(sock, 200, "application/json; charset=utf-8", "{\"ok\":$ok,\"shorts\":${getShorts()}}".toByteArray())
                 } else {
                     send(sock, 200, "application/json; charset=utf-8", "{\"shorts\":${getShorts()}}".toByteArray())
+                }
+            }
+            path == "/api/tts/rate" -> {
+                if (method == "POST") {
+                    val v = q("rate")?.toFloatOrNull()
+                    if (v != null) {
+                        val clamped = v.coerceIn(0.5f, 2.0f)
+                        main.post { setTtsRate(clamped) }
+                        send(sock, 200, "application/json", "{\"ok\":true,\"rate\":${"%.2f".format(java.util.Locale.US, clamped)}}".toByteArray())
+                    } else {
+                        send(sock, 200, "application/json", "{\"ok\":false,\"rate\":${"%.2f".format(java.util.Locale.US, getTtsRate())}}".toByteArray())
+                    }
+                } else {
+                    send(sock, 200, "application/json", "{\"rate\":${"%.2f".format(java.util.Locale.US, getTtsRate())}}".toByteArray())
                 }
             }
             method == "GET" && path == "/api/tts" -> {

@@ -40,7 +40,8 @@
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Noto Sans KR","Apple SD Gothic Neo",sans-serif;font-size:15px;line-height:1.45;-webkit-font-smoothing:antialiased;overscroll-behavior-y:contain}
 button,input,textarea{font-family:inherit;font-size:inherit;color:inherit}
-button{cursor:pointer;border:none;background:none;padding:0}
+button{cursor:pointer;border:none;background:none;padding:0;outline:none}
+button:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
 .hidden{display:none!important}
 
 /* 상단 고정 세그먼트 탭 */
@@ -151,6 +152,32 @@ textarea.field{resize:vertical;min-height:96px;line-height:1.5}
 .notice-text{flex:1;font-size:13.5px;font-weight:700;color:var(--text);word-break:keep-all}
 .notice-text.empty{font-weight:500;color:var(--text-3)}
 .notice-edit{font-size:12px;font-weight:700;color:var(--warn-text);flex-shrink:0}
+.nt-suggest{
+  display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;min-height:32px;
+}
+.nt-chip{
+  display:inline-flex;align-items:center;gap:4px;
+  padding:6px 11px;border-radius:999px;font-size:12.5px;font-weight:700;
+  background:var(--primary-tint);border:1px solid var(--primary-border);color:var(--primary-dark);
+  cursor:pointer;user-select:none;
+}
+.nt-chip:active{background:var(--primary-soft)}
+.nt-chip.sub{background:var(--subtle);border-color:var(--border);color:var(--text-2);font-weight:600}
+.nt-chip.sel{background:var(--primary);border-color:var(--primary);color:#fff}
+.nt-builder{
+  margin-top:12px;padding:12px;border-radius:14px;
+  background:var(--input);border:1px solid var(--border);
+}
+.nt-b-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:6px}
+.nt-b-lbl{font-size:11.5px;font-weight:700;color:var(--text-3);margin-top:8px}
+.nt-b-lbl:first-child{margin-top:0}
+.nt-opt-row{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  margin-top:12px;padding:10px 12px;border-radius:12px;
+  background:var(--primary-tint);border:1px solid var(--primary-border);
+  font-size:13px;font-weight:700;color:var(--primary-dark);cursor:pointer;
+}
+.nt-opt-row input{width:18px;height:18px;accent-color:var(--primary);margin:0;flex-shrink:0}
 
 /* 오늘 할 일 칩 */
 .flow{display:flex;flex-wrap:wrap;gap:8px}
@@ -419,15 +446,15 @@ input[type=range]{
     </button>
   </div>
   <div id="baljuBody"></div>
-</section>
 
-<!-- 발주 하단 고정 CTA -->
-<div class="sticky-cta hidden" id="baljuSticky">
-  <div class="sticky-cta-inner">
-    <button class="btn btn-outline" id="baljuPassBtn" style="flex:1">패스</button>
-    <button class="btn btn-primary" id="baljuOrderBtn" style="flex:2">품목을 골라 주세요</button>
+  <!-- 발주 하단 고정 CTA (발주 섹션 내부에 배치해 다른 탭 노출 원천 차단) -->
+  <div class="sticky-cta hidden" id="baljuSticky">
+    <div class="sticky-cta-inner">
+      <button class="btn btn-outline" id="baljuPassBtn" style="flex:1">패스</button>
+      <button class="btn btn-primary" id="baljuOrderBtn" style="flex:2">품목을 골라 주세요</button>
+    </div>
   </div>
-</div>
+</section>
 
 <!-- 되돌리기 스낵바 -->
 <div class="undo-bar hidden" id="undoBar">
@@ -750,25 +777,358 @@ input[type=range]{
     }
   }
 
+  const NOTICE_DAYS = ['일', '월', '화', '수', '목', '금', '토'];
+  const NOTICE_PHRASES = ['단체 예약', '예약', '대관 예정', '포장 예약', '미역국 넉넉히', '조기 마감', '임시 휴무'];
+
+  function formatNoticeDate(d) {
+    return `${d.getMonth() + 1}/${d.getDate()}(${NOTICE_DAYS[d.getDay()]})`;
+  }
+
+  function makeDateOffset(days) {
+    const d = new Date();
+    d.setHours(12, 0, 0, 0);
+    d.setDate(d.getDate() + days);
+    return d;
+  }
+
+  function resolveMonthDay(month, day) {
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    const now = new Date();
+    let y = now.getFullYear();
+    if (month < now.getMonth() + 1 - 6) y += 1;
+    const d = new Date(y, month - 1, day, 12, 0, 0);
+    if (d.getMonth() !== month - 1 || d.getDate() !== day) return null;
+    return d;
+  }
+
+  function noticeToSpoken(text) {
+    const dayMap = { '일': '일요일', '월': '월요일', '화': '화요일', '수': '수요일', '목': '목요일', '금': '금요일', '토': '토요일' };
+    return String(text || '')
+      .replace(/(\d{1,2})\s*[\/\.]\s*(\d{1,2})\s*\(([일월화수목금토])\)/g, (_, m, d, w) => `${Number(m)}월 ${Number(d)}일 ${dayMap[w] || w}`)
+      .replace(/(\d{1,2})\s*[\/\.]\s*(\d{1,2})(?!\d)/g, (_, m, d) => `${Number(m)}월 ${Number(d)}일`)
+      .replace(/(\d{1,2}):(\d{2})/g, (_, h, min) => (Number(min) === 0 ? `${Number(h)}시` : `${Number(h)}시 ${Number(min)}분`))
+      .replace(/\s*\n+\s*/g, ', ')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+  }
+
+  function buildNoticeSuggestions(raw) {
+    const text = String(raw || '');
+    const out = [];
+    const push = (label, replaceFrom, insert) => {
+      if (!out.some((x) => x.label === label)) out.push({ label, replaceFrom, insert });
+    };
+
+    // 1) 날짜 패턴 자동완성 (예: 12/5, 12//5, 12.5, 12-5, 1205, 오늘, 내일, 모레)
+    const mDate = text.match(/(?:^|\s)(\d{1,2})[\/\.\-]{1,2}(\d{1,2})$/);
+    if (mDate) {
+      const d = resolveMonthDay(Number(mDate[1]), Number(mDate[2]));
+      if (d) {
+        const token = mDate[0].trimStart();
+        const full = formatNoticeDate(d) + ' ';
+        push(full.trim(), text.length - token.length, full);
+        ['10:30', '11:00', '11:30', '12:00', '12:30'].forEach((t) => {
+          push(`${formatNoticeDate(d)} ${t}`, text.length - token.length, `${formatNoticeDate(d)} ${t} `);
+        });
+        return out.slice(0, 6);
+      }
+    }
+    const m4 = text.match(/(?:^|\s)(0?[1-9]|1[0-2])([0-3]\d)$/);
+    if (m4) {
+      const token = m4[0].trimStart();
+      const mm = Number(m4[1]), dd = Number(m4[2]);
+      const d = resolveMonthDay(mm, dd);
+      const hh = Number(token.slice(0, 2)), mi = Number(token.slice(2, 4));
+      if (d && !text.trimEnd().match(/\([일월화수목금토]\)\s+\d{4}$/)) {
+        const full = formatNoticeDate(d) + ' ';
+        push(`날짜 ${full.trim()}`, text.length - token.length, full);
+      }
+      if (hh >= 7 && hh <= 22 && mi < 60) {
+        const tm = `${String(hh).padStart(2, '0')}:${String(mi).padStart(2, '0')} `;
+        push(`시간 ${tm.trim()}`, text.length - token.length, tm);
+      }
+      if (out.length) return out.slice(0, 6);
+    }
+    const mRel = text.match(/(?:^|\s)(오늘|내일|모레)$/);
+    if (mRel) {
+      const off = mRel[1] === '오늘' ? 0 : mRel[1] === '내일' ? 1 : 2;
+      const full = formatNoticeDate(makeDateOffset(off)) + ' ';
+      push(full.trim(), text.length - mRel[1].length, full);
+      return out;
+    }
+
+    // 2) 시간 패턴 자동완성 (예: 11시, 11시반, 930, 12:3)
+    const mKorTime = text.match(/(?:^|\s)(\d{1,2})시(반)?$/);
+    if (mKorTime) {
+      const h = Number(mKorTime[1]);
+      if (h >= 7 && h <= 22) {
+        const tok = mKorTime[0].trimStart();
+        const hh = String(h).padStart(2, '0');
+        if (mKorTime[2]) {
+          push(`${hh}:30`, text.length - tok.length, `${hh}:30 `);
+        } else {
+          push(`${hh}:00`, text.length - tok.length, `${hh}:00 `);
+          push(`${hh}:30`, text.length - tok.length, `${hh}:30 `);
+        }
+        return out;
+      }
+    }
+    const m3Time = text.match(/(?:^|\s)([789])([0-5]\d)$/);
+    if (m3Time) {
+      const tok = m3Time[0].trimStart();
+      const tm = `0${m3Time[1]}:${m3Time[2]} `;
+      push(`시간 ${tm.trim()}`, text.length - tok.length, tm);
+      return out;
+    }
+
+    // 3) 날짜 직후 → 시간 추천
+    if (/\([일월화수목금토]\)\s*$/.test(text)) {
+      const pad = text.endsWith(' ') ? '' : ' ';
+      ['10:00', '10:30', '11:00', '11:30', '12:00', '12:30', '13:00'].forEach((t) => {
+        push(t, text.length, pad + t + ' ');
+      });
+      return out;
+    }
+
+    // 4) 시간 직후 → 자주 쓰는 내용 추천
+    if (/\d{1,2}:\d{2}\s*$/.test(text)) {
+      const pad = text.endsWith(' ') ? '' : ' ';
+      ['단체 예약', '예약', '대관 예정', '포장 예약'].forEach((p) => {
+        push(p, text.length, pad + p + ' ');
+      });
+      return out;
+    }
+
+    // 5) 마지막 토큰이 숫자 → N명 자동완성
+    const mNum = text.match(/(?:^|\s)(\d{1,2})$/);
+    if (mNum) {
+      const n = Number(mNum[1]);
+      if (n >= 2 && n <= 60) {
+        const tok = mNum[1];
+        const from = text.length - tok.length;
+        push(`${n}명`, from, `${n}명`);
+        if (!/(예약|대관)\s*\d{1,2}$/.test(text)) {
+          push(`${n}명 예약`, from, `${n}명 예약`);
+          push(`${n}명 단체 예약`, from, `${n}명 단체 예약`);
+          push(`${n}명 대관 예정`, from, `${n}명 대관 예정`);
+        }
+        return out;
+      }
+    }
+
+    // 6) 한글 초성/접두어 → 자주 쓰는 공지 문구 자동완성
+    const mWord = text.match(/(?:^|\s)([가-힣ㄱ-ㅎ]{1,6})$/);
+    if (mWord) {
+      const q = mWord[1];
+      const from = text.length - q.length;
+      const isCho = /^[ㄱ-ㅎ]+$/.test(q);
+      const getCho = (s) => Array.from(s).map((c) => {
+        const code = c.charCodeAt(0) - 0xAC00;
+        return (code >= 0 && code < 11172) ? CHO[Math.floor(code / 588)] : c;
+      }).join('');
+      NOTICE_PHRASES.forEach((p) => {
+        const cleanP = p.replace(/\s+/g, '');
+        if ((isCho && getCho(cleanP).startsWith(q)) || (!isCho && p.includes(q) && p !== q)) {
+          push(p, from, p + ' ');
+        }
+      });
+      if (out.length) return out.slice(0, 6);
+    }
+
+    // 7) 기본 추천 (공지가 비어 있거나 문장 끝)
+    const pad = (text.length && !text.endsWith(' ') && !text.endsWith('\n')) ? ' ' : '';
+    push(`오늘 ${formatNoticeDate(makeDateOffset(0))}`, text.length, pad + formatNoticeDate(makeDateOffset(0)) + ' ');
+    push(`내일 ${formatNoticeDate(makeDateOffset(1))}`, text.length, pad + formatNoticeDate(makeDateOffset(1)) + ' ');
+    push(`모레 ${formatNoticeDate(makeDateOffset(2))}`, text.length, pad + formatNoticeDate(makeDateOffset(2)) + ' ');
+    if (text.trim() && !/명\s*$/.test(text)) {
+      ['8명', '10명', '12명'].forEach((p) => push(p, text.length, pad + p));
+    }
+    return out.slice(0, 6);
+  }
+
   $('noticeBanner').onclick = () => {
     if (!apiBase() && !isHttpOrigin) return toast('포스기와 연결된 뒤에 바꿀 수 있습니다');
-    openSheet('사장님 공지', '직원 폰과 주방 화면에 함께 표시됩니다', (box, close) => {
+    const prevNotice = state.notice || '';
+    openSheet('사장님 공지', '날짜·시간·인원을 입력하면 자동으로 형식을 맞춰 드려요', (box, close) => {
+      const todayIsoStr = todayIso();
+      let bDate = makeDateOffset(0);
+      let bTime = '11:30';
+      let bText = '단체 예약';
+      let bCount = 8;
+
       box.innerHTML = `
-        <textarea class="field" id="ntInput" rows="3" placeholder="예: 오늘 단체예약 12시 16명">${esc(state.notice)}</textarea>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+          <span style="font-size:12.5px;font-weight:700;color:var(--text-2)">공지 내용</span>
+          <span id="ntLen" style="font-size:11.5px;color:var(--text-3)">0/120</span>
+        </div>
+        <textarea class="field" id="ntInput" rows="3" maxlength="120" placeholder="예: 12/1(화) 10:30 단체 예약 12명">${esc(prevNotice)}</textarea>
+        <div class="nt-suggest" id="ntSuggest"></div>
+
+        <div class="nt-builder">
+          <div style="display:flex;align-items:center;justify-content:space-between">
+            <span style="font-size:12.5px;font-weight:800;color:var(--text)">일정 간편 조립</span>
+            <span id="ntPreviewLine" style="font-size:12px;font-weight:700;color:var(--primary-dark)"></span>
+          </div>
+          <div class="nt-b-lbl">날짜</div>
+          <div class="nt-b-row" id="ntDateRow">
+            <button type="button" class="nt-chip sel" data-off="0">오늘 ${esc(formatNoticeDate(makeDateOffset(0)))}</button>
+            <button type="button" class="nt-chip sub" data-off="1">내일 ${esc(formatNoticeDate(makeDateOffset(1)))}</button>
+            <button type="button" class="nt-chip sub" data-off="2">모레</button>
+            <input type="date" id="ntDatePick" value="${todayIsoStr}" style="border:1px solid var(--border);border-radius:999px;padding:4px 8px;font-size:12px;background:var(--surface);color:var(--text)">
+          </div>
+          <div class="nt-b-lbl">시간</div>
+          <div class="nt-b-row" id="ntTimeRow">
+            ${['10:00','10:30','11:00','11:30','12:00','12:30','13:00'].map((t) =>
+              `<button type="button" class="nt-chip ${t === bTime ? 'sel' : 'sub'}" data-tm="${t}">${t}</button>`
+            ).join('')}
+          </div>
+          <div class="nt-b-lbl">내용 · 인원</div>
+          <div class="nt-b-row" id="ntPhraseRow">
+            ${['단체 예약','예약','대관 예정','포장 예약'].map((p) =>
+              `<button type="button" class="nt-chip ${p === bText ? 'sel' : 'sub'}" data-ph="${p}">${p}</button>`
+            ).join('')}
+          </div>
+          <div class="nt-b-row" style="margin-top:8px">
+            <input class="field" id="ntCustomTxt" value="${esc(bText)}" placeholder="내용 (예: 단체 예약)" style="flex:1;padding:8px 10px;font-size:13.5px;border-radius:10px">
+            <button type="button" class="btn btn-secondary btn-sm" id="ntCntMinus" style="min-width:34px;padding:0 8px">−</button>
+            <span id="ntCntVal" style="font-size:13.5px;font-weight:800;min-width:38px;text-align:center">${bCount}명</span>
+            <button type="button" class="btn btn-secondary btn-sm" id="ntCntPlus" style="min-width:34px;padding:0 8px">＋</button>
+          </div>
+          <button type="button" class="btn btn-tonal btn-sm btn-full" id="ntInsertBtn" style="margin-top:10px">＋ 위 공지 칸에 이어붙이기</button>
+        </div>
+
+        <label class="nt-opt-row">
+          <span>신규 공지 저장 시 직원 폰 음성 알림 (TTS)</span>
+          <input type="checkbox" id="ntSpeakChk" checked>
+        </label>
+
         <div class="btn-row" style="margin-top:14px">
           <button class="btn btn-secondary" id="ntClear">비우기</button>
           <button class="btn btn-primary grow-15" id="ntSave">저장하기</button>
         </div>`;
-      const save = async (val) => {
+
+      const inp = box.querySelector('#ntInput');
+      const lenEl = box.querySelector('#ntLen');
+      const sugEl = box.querySelector('#ntSuggest');
+      const prevEl = box.querySelector('#ntPreviewLine');
+      const customInp = box.querySelector('#ntCustomTxt');
+      const cntVal = box.querySelector('#ntCntVal');
+
+      const composedLine = () => {
+        const parts = [formatNoticeDate(bDate), bTime];
+        const txt = customInp.value.trim();
+        if (txt) parts.push(txt);
+        if (bCount > 0) parts.push(`${bCount}명`);
+        return parts.join(' ');
+      };
+
+      const paintPreview = () => {
+        prevEl.textContent = composedLine();
+        cntVal.textContent = bCount > 0 ? `${bCount}명` : '인원없음';
+      };
+
+      const paintSuggest = () => {
+        lenEl.textContent = `${inp.value.length}/120`;
+        const list = buildNoticeSuggestions(inp.value);
+        sugEl.innerHTML = '';
+        list.forEach((s) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'nt-chip';
+          btn.textContent = s.label;
+          btn.onclick = () => {
+            inp.value = (inp.value.slice(0, s.replaceFrom) + s.insert).slice(0, 120);
+            inp.focus();
+            inp.setSelectionRange(inp.value.length, inp.value.length);
+            paintSuggest();
+          };
+          sugEl.appendChild(btn);
+        });
+      };
+
+      inp.addEventListener('input', paintSuggest);
+
+      box.querySelectorAll('#ntDateRow [data-off]').forEach((b) => {
+        b.onclick = () => {
+          bDate = makeDateOffset(Number(b.dataset.off));
+          box.querySelectorAll('#ntDateRow .nt-chip').forEach((x) => {
+            x.classList.toggle('sel', x === b);
+            x.classList.toggle('sub', x !== b);
+          });
+          paintPreview();
+        };
+      });
+      box.querySelector('#ntDatePick').onchange = (e) => {
+        const v = e.target.value;
+        if (!v) return;
+        const [y, m, d] = v.split('-').map(Number);
+        bDate = new Date(y, m - 1, d, 12, 0, 0);
+        box.querySelectorAll('#ntDateRow .nt-chip').forEach((x) => {
+          x.classList.remove('sel');
+          x.classList.add('sub');
+        });
+        paintPreview();
+      };
+      box.querySelectorAll('#ntTimeRow [data-tm]').forEach((b) => {
+        b.onclick = () => {
+          bTime = b.dataset.tm;
+          box.querySelectorAll('#ntTimeRow .nt-chip').forEach((x) => {
+            x.classList.toggle('sel', x === b);
+            x.classList.toggle('sub', x !== b);
+          });
+          paintPreview();
+        };
+      });
+      box.querySelectorAll('#ntPhraseRow [data-ph]').forEach((b) => {
+        b.onclick = () => {
+          bText = b.dataset.ph;
+          customInp.value = bText;
+          box.querySelectorAll('#ntPhraseRow .nt-chip').forEach((x) => {
+            x.classList.toggle('sel', x === b);
+            x.classList.toggle('sub', x !== b);
+          });
+          paintPreview();
+        };
+      });
+      customInp.addEventListener('input', paintPreview);
+      box.querySelector('#ntCntMinus').onclick = () => { bCount = Math.max(0, bCount - 1); paintPreview(); };
+      box.querySelector('#ntCntPlus').onclick = () => { bCount = Math.min(60, bCount + 1); paintPreview(); };
+      box.querySelector('#ntInsertBtn').onclick = () => {
+        const add = composedLine();
+        const cur = inp.value.trim();
+        inp.value = (cur ? `${cur} ${add}` : add).slice(0, 120);
+        paintSuggest();
+        inp.focus();
+      };
+
+      const save = async (val, speakPhones) => {
         close();
         try {
           const r = await apiFetch('/api/notice?text=' + encodeURIComponent(val), 'POST');
-          renderNotice(r.text || '');
-          toast(val ? '공지가 저장되었습니다' : '공지를 비웠습니다');
+          const saved = String(r.text || '').trim();
+          renderNotice(saved);
+          if (saved && speakPhones && saved !== prevNotice.trim()) {
+            const addedOnly = (prevNotice.trim() && saved.startsWith(prevNotice.trim()))
+              ? saved.slice(prevNotice.trim().length).trim()
+              : saved;
+            const spoken = noticeToSpoken(addedOnly || saved);
+            if (spoken) {
+              try {
+                await apiFetch(`/api/say?text=${encodeURIComponent('사장님 공지입니다. ' + spoken)}&to=phones`, 'POST');
+                toast('공지 저장 · 직원 폰 음성 알림 전송됨');
+                return;
+              } catch {}
+            }
+          }
+          toast(saved ? '공지가 저장되었습니다' : '공지를 비웠습니다');
         } catch { toast('저장 실패'); }
       };
-      box.querySelector('#ntClear').onclick = () => save('');
-      box.querySelector('#ntSave').onclick = () => save(box.querySelector('#ntInput').value.trim());
+
+      box.querySelector('#ntClear').onclick = () => save('', false);
+      box.querySelector('#ntSave').onclick = () => save(inp.value.trim(), box.querySelector('#ntSpeakChk').checked);
+
+      paintPreview();
+      paintSuggest();
     });
   };
 
@@ -1141,6 +1501,12 @@ input[type=range]{
           const rest = total - per * item.pct / 100;
           openEditPctSheet('rice', `공기밥 · ${item.idx === 0 ? '지금 솥' : `${item.idx + 1}번째 솥`}`, item, per, rest, '공기');
         });
+      } else if (started && item.type === 'cook') {
+        el.onclick = () => {
+          openConfirm('취사 완료 (수동)', 'HA 자동 완료가 안 잡혔을 때 수동으로 완료 처리합니다. 짓는 중인 밥 1솥을 즉시 반영할까요?', '네, 완료', () => {
+            postSoup('/api/soup/rice_done', 'rice', '공기밥 취사 완료 (+1솥)');
+          });
+        };
       }
       vWrap.appendChild(el);
     });
@@ -1173,15 +1539,34 @@ input[type=range]{
     const hint = document.createElement('div');
     hint.className = 'vessel-hint';
     hint.style.marginTop = '2px';
-    hint.textContent = '솥을 길게 눌러 %를 직접 보정할 수 있어요';
+    hint.textContent = cooking.length
+      ? '솥을 길게 눌러 % 보정 · 짓는 중 솥을 눌러 수동 완료'
+      : '솥을 길게 눌러 %를 직접 보정할 수 있어요';
     card.appendChild(hint);
 
+    const row = document.createElement('div');
+    row.className = 'btn-row';
+    row.style.marginTop = '12px';
+
+    const cookBtn = document.createElement('button');
+    cookBtn.className = 'btn btn-outline';
+    cookBtn.style.fontSize = '14px';
+    cookBtn.textContent = '짓는 중 (수동)';
+    cookBtn.onclick = () => {
+      openConfirm('짓는 중 (수동)', `HA 전력 감지가 누락됐을 때 수동으로 등록합니다.\n${cookMin}분 뒤에 1솥(${per}공기)이 더해집니다. 등록할까요?`, '네, 등록', () => {
+        postSoup('/api/soup/open?key=rice', 'rice', `공기밥 짓는 중 (수동) · ${cookMin}분 뒤 +1솥`);
+      });
+    };
+
     const btn = document.createElement('button');
-    btn.className = 'btn btn-full ' + (low ? 'btn-danger' : 'btn-primary');
-    btn.style.marginTop = '12px';
+    btn.className = 'btn grow-15 ' + (low ? 'btn-danger' : 'btn-primary');
+    btn.style.fontSize = '14px';
     btn.textContent = '수량 맞추기';
     btn.onclick = () => openRiceAdjustSheet(o);
-    card.appendChild(btn);
+
+    row.appendChild(cookBtn);
+    row.appendChild(btn);
+    card.appendChild(row);
     return card;
   }
 
@@ -1208,8 +1593,8 @@ input[type=range]{
           <button class="btn btn-outline" id="raCancel">취소</button>
           <button class="btn btn-primary grow-15" id="raApply">적용하기</button>
         </div>
-        <button class="btn btn-secondary btn-full" id="raCook" style="margin-top:10px">새로 지음 (+1솥 · ${cookMin}분)</button>
-        ${cookingLen > 0 ? '<button class="btn btn-tonal btn-full" id="raCookDone" style="margin-top:8px">짓는 중인 밥 완료 처리 (+1솥 즉시 반영)</button>' : ''}
+        <button class="btn btn-secondary btn-full" id="raCook" style="margin-top:10px">짓는 중 (수동 · ${cookMin}분 뒤 +1솥)</button>
+        ${cookingLen > 0 ? '<button class="btn btn-tonal btn-full" id="raCookDone" style="margin-top:8px">취사 완료 (수동 · +1솥 즉시 반영)</button>' : ''}
       `;
       const paint = () => {
         const tenths = Math.round(want * 10);
@@ -1237,14 +1622,14 @@ input[type=range]{
         });
       };
       box.querySelector('#raCook').onclick = () => {
-        openConfirm('공기밥 새로 지음', `${cookMin}분 뒤에 ${per}공기(1솥)가 더해집니다. 맞나요?`, '네, 지음', () => {
-          postSoup('/api/soup/open?key=rice', 'rice', `공기밥 새로 지음 · ${cookMin}분 뒤 +1솥`);
+        openConfirm('짓는 중 (수동)', `HA 전력 감지가 누락됐을 때 수동으로 등록합니다.\n${cookMin}분 뒤에 1솥(${per}공기)이 더해집니다. 등록할까요?`, '네, 등록', () => {
+          postSoup('/api/soup/open?key=rice', 'rice', `공기밥 짓는 중 (수동) · ${cookMin}분 뒤 +1솥`);
         });
       };
       const doneBtn = box.querySelector('#raCookDone');
       if (doneBtn) {
         doneBtn.onclick = () => {
-          openConfirm('취사 완료 반영', '짓는 중인 밥 1솥을 즉시 완료 처리할까요?', '네, 완료', () => {
+          openConfirm('취사 완료 (수동)', '짓는 중인 밥 1솥을 즉시 완료 처리할까요?', '네, 완료', () => {
             postSoup('/api/soup/rice_done', 'rice', '공기밥 취사 완료 (+1솥)');
           });
         };
@@ -1979,9 +2364,10 @@ input[type=range]{
       body.appendChild(sn);
     }
 
-    // 하단 고정 CTA
-    $('sec-balju').classList.add('has-sticky');
-    $('baljuSticky').classList.remove('hidden');
+    // 하단 고정 CTA (발주 > 오늘 발주 탭일 때만 표시)
+    const showSticky = state.tab === 'balju' && state.balju.sub === 'today';
+    $('sec-balju').classList.toggle('has-sticky', showSticky);
+    $('baljuSticky').classList.toggle('hidden', !showSticky);
     updateBaljuOrderBtn();
   }
 

@@ -31,6 +31,9 @@ class StaffBridge(
     private val prefs: Prefs,
     private val webView: WebView,
     private val isConnected: () -> Boolean,
+    private val getActiveBaseUrl: () -> String = { AlertService.baseUrl(prefs) },
+    private val getAlertStatusText: () -> String = { AlertService.status },
+    private val previewMode: Boolean = false,
     private val onEnableAlerts: () -> Unit,
     private val onUpdateSales: (Long) -> Unit,
     private val onOpenSettings: () -> Unit
@@ -145,8 +148,8 @@ class StaffBridge(
             .put("ownerMode", prefs.ownerMode)
             .put("alertOn", prefs.on)
             .put("connected", isConnected())
-            .put("status", AlertService.status)
-            .put("activeBase", AlertService.baseUrl(prefs))
+            .put("status", getAlertStatusText())
+            .put("activeBase", getActiveBaseUrl())
         evalJs("window.__onNativeState && window.__onNativeState($obj)")
     }
 
@@ -176,10 +179,10 @@ class StaffBridge(
     fun isConnected(): Boolean = isConnected.invoke()
 
     @JavascriptInterface
-    fun getAlertStatus(): String = AlertService.status
+    fun getAlertStatus(): String = getAlertStatusText()
 
     @JavascriptInterface
-    fun getActiveBase(): String = AlertService.baseUrl(prefs)
+    fun getActiveBase(): String = getActiveBaseUrl()
 
     @JavascriptInterface
     fun getDefaultRecipesJson(): String = runCatching {
@@ -226,13 +229,17 @@ class StaffBridge(
         val suppliers = runCatching {
             JSONArray(baljuPrefs.getString("suppliers", "[]"))
         }.getOrElse { JSONArray() }
+        if (previewMode && suppliers.length() == 0) {
+            suppliers.put(JSONObject().put("name", "드림푸드").put("phone", "010-0000-1234"))
+            suppliers.put(JSONObject().put("name", "강릉두부유통").put("phone", "010-0000-5678"))
+        }
         val sched = BaljuScheduledSend.get(act)
         val out = JSONObject()
-            .put("hasConfig", BaljuNet.hasConfig(act))
+            .put("hasConfig", BaljuNet.hasConfig(act) || previewMode)
             .put("url", baljuPrefs.getString("url", "").orEmpty())
             .put("token", baljuPrefs.getString("token", "").orEmpty())
             .put("storeName", BaljuNet.storeName(act))
-            .put("defaultRecipient", BaljuNet.defaultRecipient(act))
+            .put("defaultRecipient", BaljuNet.defaultRecipient(act).ifEmpty { if (previewMode) "010-0000-1234" else "" })
             .put("notifyOn", BaljuDailyAlarm.enabled(act))
             .put("notifyH", BaljuDailyAlarm.hour(act))
             .put("notifyM", BaljuDailyAlarm.minute(act))
@@ -278,6 +285,10 @@ class StaffBridge(
     fun baljuApi(reqId: String, action: String, id: String, bodyJson: String) {
         if (!prefs.ownerMode) {
             resolveCb(reqId, false, "사장님 전용 모드에서만 사용할 수 있습니다.")
+            return
+        }
+        if (previewMode && !BaljuNet.hasConfig(act)) {
+            resolveCb(reqId, true, PreviewPosServer.mockBaljuApi(action).toString())
             return
         }
         val body = if (bodyJson.isNotBlank()) runCatching { JSONObject(bodyJson) }.getOrNull() else null
