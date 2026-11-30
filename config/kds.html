@@ -555,31 +555,44 @@ footer{
 .sales-val small{font-size:14px;font-weight:700;color:#94A3B8;margin-left:2px}
 .rank-list{flex:1;display:grid;grid-template-columns:repeat(3,1fr);gap:8px;min-height:0}
 .rank-row{
-  background:#1B2332;border:1px solid #28364C;border-radius:12px;
-  padding:8px 6px;display:flex;flex-direction:column;align-items:center;justify-content:space-between;text-align:center;
+  background:#1B2332;border:1px solid #28364C;border-radius:12px;min-width:0;overflow:hidden;
+  padding:8px 5px;display:flex;flex-direction:column;align-items:center;justify-content:space-between;text-align:center;
 }
-.rank-badge{font-size:14px;font-weight:900;padding:2px 12px;border-radius:999px}
+.rank-row.rank-empty{opacity:.48;border-style:dashed}
+.rank-badge{font-size:13px;font-weight:900;padding:2px 11px;border-radius:999px}
 .rank-1 .rank-badge{background:rgba(250,204,21,.25);color:#FDE047}
 .rank-2 .rank-badge{background:rgba(203,213,225,.22);color:#E2E8F0}
 .rank-3 .rank-badge{background:rgba(251,146,60,.24);color:#FDBA74}
-.rank-name{font-size:20px;font-weight:900;color:#fff;line-height:1.15;letter-spacing:-.04em;word-break:keep-all}
-.rank-qty{font-family:var(--mono);font-size:38px;font-weight:900;color:#34D399;line-height:.95;letter-spacing:-.03em}
+.rank-name{font-size:clamp(14px,1.45vw,19px);font-weight:900;color:#fff;line-height:1.18;letter-spacing:-.05em;word-break:keep-all;max-width:100%}
+.rank-qty{font-family:var(--mono);font-size:36px;font-weight:900;color:#34D399;line-height:.95;letter-spacing:-.03em}
 .rank-qty small{font-size:13px;color:#CBD5E1;font-weight:700;margin-left:1px;letter-spacing:0}
+.rank-row.rank-empty .rank-name{color:#64748B;font-size:15px}
+.rank-row.rank-empty .rank-qty{color:#475569;font-size:24px}
 
 /* 4. 보온 & 날씨 (가로 2칸 벤토) */
 .bento-2{flex:1;display:grid;grid-template-columns:repeat(2,1fr);gap:10px;min-height:0}
 .tofu-hero{
-  background:#1B2332;border:1px solid #28364C;border-radius:12px;padding:12px;
+  background:#1B2332;border:1px solid #28364C;border-radius:12px;padding:12px 10px;min-width:0;
   display:flex;flex-direction:column;align-items:center;justify-content:space-between;
 }
 .tofu-hero-title{font-size:16px;font-weight:800;color:#CBD5E1}
-.tofu-hero-temp{font-family:var(--mono);font-size:54px;font-weight:900;line-height:1;letter-spacing:-.04em}
+.tofu-hero-time{font-size:11px;font-weight:700;color:#64748B;margin-top:1px}
+.tofu-hero-temp{font-family:var(--mono);font-size:clamp(34px,3.6vw,50px);font-weight:900;line-height:1;letter-spacing:-.04em;white-space:nowrap}
 .tofu-hero-temp.safe{color:#34D399;text-shadow:0 0 24px rgba(52,211,153,.3)}
 .tofu-hero-temp.cold{color:#38BDF8;text-shadow:0 0 24px rgba(56,189,248,.3)}
 .tofu-hero-temp.hot{color:#F87171;text-shadow:0 0 24px rgba(248,113,113,.3)}
 .tofu-stat{width:100%;text-align:center;font-size:14px;font-weight:800;padding:6px 8px;border-radius:8px;background:rgba(16,185,129,.16);color:#34D399}
 .tofu-stat.cold{background:rgba(56,189,248,.16);color:#38BDF8}
 .tofu-stat.hot{background:rgba(248,113,113,.2);color:#F87171}
+.dh-refresh{
+  display:inline-flex;align-items:center;gap:4px;min-height:36px;padding:0 11px;
+  border-radius:999px;border:1px solid #2D3D56;background:#1B2433;color:#94A3B8;
+  font-size:12.5px;font-weight:800;cursor:pointer;flex-shrink:0;transition:background .15s,color .15s;
+}
+.dh-refresh:active{transform:scale(.96);background:#26344A;color:#fff}
+.dh-refresh.busy{color:#38BDF8;border-color:rgba(56,189,248,.45)}
+.dh-refresh.busy i{display:inline-block;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
 
 .weather-card{
   background:#1B2332;border:1px solid #28364C;border-radius:12px;padding:10px 10px 12px;
@@ -840,10 +853,23 @@ document.addEventListener('click',async e=>{
   if(e.target.closest('#backNight')){peekDash=false;render();return}
   const wBtn=e.target.closest('[data-wday]');
   if(wBtn){weatherDayIdx=+wBtn.dataset.wday;render();return}
+  const rBtn=e.target.closest('#dashRefreshBtn');
+  if(rBtn&&!dashRefreshing){
+    dashRefreshing=true;
+    rBtn.classList.add('busy');
+    fetch('/api/dash/refresh',{method:'POST'}).catch(()=>{})
+      .finally(()=>{
+        load();
+        setTimeout(load,1500);
+        setTimeout(()=>{dashRefreshing=false;render();},1800);
+      });
+    return;
+  }
 });
 
 let peekDash=false;
 let weatherDayIdx=1; // 0:오늘, 1:내일(기본값), 2:모레
+let dashRefreshing=false;
 
 function renderIdleBoard(){
   const d=new Date(now()),hm=d.getHours()*60+d.getMinutes();
@@ -930,20 +956,27 @@ function renderIdleBoard(){
   // [1행 3열] 신규 기능 슬롯 1
   const cSlot1='<div class="dc"><div class="dh"><div class="dh-l"><i>✨</i>신규 기능 슬롯 1</div></div><div class="empty-slot"><i>➕</i><span>추후 추가 예정</span></div></div>';
 
-  // [2행 1열] 실시간 매출 & Top 3 (판매량 기준 동적 순위 정렬)
+  // [2행 1열] 실시간 매출 & Top 3 (실제 판매된 전체 주방 메뉴 기준 동적 Top 3)
   const tot=st.totalSales||0;
   const manTxt=tot>0?(tot/10000).toFixed(1):'0';
-  const top3=[
-    {name:'초당순두부',qty:Number(st.chodang)||0},
-    {name:'짬뽕순두부',qty:Number(st.jjamppong)||0},
-    {name:'제육불고기',qty:Number(st.jeyuk)||0}
-  ].sort((a,b)=>b.qty-a.qty);
+  const rawTop=Array.isArray(st.topMenus)
+    ?st.topMenus.map(m=>({name:String(m.name||'').trim(),qty:Number(m.qty)||0})).filter(m=>m.name&&m.qty>0)
+    :[
+      {name:'초당순두부',qty:Number(st.chodang)||0},
+      {name:'짬뽕순두부',qty:Number(st.jjamppong)||0},
+      {name:'제육불고기',qty:Number(st.jeyuk)||0}
+    ].filter(m=>m.qty>0).sort((a,b)=>b.qty-a.qty);
+  const topSlots=[0,1,2].map(idx=>{
+    const m=rawTop[idx];
+    if(!m){
+      return '<div class="rank-row rank-'+(idx+1)+' rank-empty"><span class="rank-badge">'+(idx+1)+'위</span><span class="rank-name">판매 대기</span><span class="rank-qty">-</span></div>';
+    }
+    return '<div class="rank-row rank-'+(idx+1)+'"><span class="rank-badge">'+(idx+1)+'위</span><span class="rank-name">'+esc(m.name)+'</span><span class="rank-qty">'+m.qty+'<small>개</small></span></div>';
+  }).join('');
   const cSales='<div class="dc dc-sales"><div class="dh"><div class="dh-l"><i>💰</i>실시간 매출 & 판매 Top 3</div><div class="sales-val">'+manTxt+'<small>만원</small></div></div>'+
-    '<div class="rank-list">'+
-      top3.map((m,idx)=>'<div class="rank-row rank-'+(idx+1)+'"><span class="rank-badge">'+(idx+1)+'위</span><span class="rank-name">'+esc(m.name)+'</span><span class="rank-qty">'+m.qty+'<small>개</small></span></div>').join('')+
-    '</div></div>';
+    '<div class="rank-list">'+topSlots+'</div></div>';
 
-  // [2행 2열] 보온 & 날씨 (가로 2칸 벤토, 오늘/내일/모레 3일 실제 데이터 연동)
+  // [2행 2열] 보온 & 날씨 (가로 2칸 벤토, 수동 새로고침 + 오늘/내일/모레 3일 실제 데이터 연동)
   const tv=parseFloat(dash.tofuTemp);
   let tfCls='safe',tfStat='적정 보온';
   if(!isNaN(tv)){
@@ -953,6 +986,8 @@ function renderIdleBoard(){
   } else {
     tfStat='대기 중';
   }
+  const tofuAt=Number(dash.tofuUpdatedAt)||0;
+  const tofuTime=tofuAt>0?(()=>{const td=new Date(tofuAt);return String(td.getHours()).padStart(2,'0')+':'+String(td.getMinutes()).padStart(2,'0');})():'';
   const wToday=(dash.weatherToday||'').trim()||'불러오는 중';
   const wTom=(dash.weather||'').replace(/^내일\s*/,'').trim()||'불러오는 중';
   const wAfter=(dash.weatherAfter||'').trim()||'불러오는 중';
@@ -961,9 +996,10 @@ function renderIdleBoard(){
   const kind=wTxt.includes('눈')?'snow':wTxt.includes('비')?'rain':wTxt.includes('맑')?'sun':'cloud';
   const ico={snow:'❄️',rain:'☔',sun:'☀️',cloud:'☁️'}[kind];
 
-  const cTofu='<div class="dc dc-tofu"><div class="dh"><div class="dh-l"><i>🌡️</i>보온 & 날씨</div></div>'+
+  const cTofu='<div class="dc dc-tofu"><div class="dh"><div class="dh-l"><i>🌡️</i>보온 & 날씨</div>'+
+    '<button id="dashRefreshBtn" class="dh-refresh'+(dashRefreshing?' busy':'')+'" type="button"><i>↻</i><span>새로고침</span></button></div>'+
     '<div class="bento-2">'+
-      '<div class="tofu-hero"><div class="tofu-hero-title">초당두부</div><div class="tofu-hero-temp '+tfCls+'">'+(isNaN(tv)?'--':tv.toFixed(1))+'°</div><div class="tofu-stat '+tfCls+'">'+tfStat+'</div></div>'+
+      '<div class="tofu-hero"><div style="text-align:center"><div class="tofu-hero-title">초당두부</div>'+(tofuTime?'<div class="tofu-hero-time">'+tofuTime+' 갱신</div>':'')+'</div><div class="tofu-hero-temp '+tfCls+'">'+(isNaN(tv)?'--':tv.toFixed(1))+'°</div><div class="tofu-stat '+tfCls+'">'+tfStat+'</div></div>'+
       '<div class="weather-card">'+
         '<div class="w-tabs">'+
           '<button class="w-tab'+(weatherDayIdx===0?' on':'')+'" data-wday="0" type="button">오늘</button>'+

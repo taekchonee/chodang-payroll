@@ -72,8 +72,10 @@ class KdsServer(
     private val ttsCache = LinkedHashMap<String, CachedAudio>(TTS_CACHE_MAX_ITEMS, 0.75f, true)
     private var ttsCacheBytes = 0
     private val todos = TodoStore(app)
+    private val dashPrefs = app.getSharedPreferences("kds_dash", Context.MODE_PRIVATE)
     @Volatile private var lastCallOwnerAt = 0L
     @Volatile private var dashTofuTemp = ""
+    @Volatile private var dashTofuAt = 0L
     @Volatile private var dashCookerStatus = ""
     @Volatile private var dashWeatherToday = ""
     @Volatile private var dashWeatherTodayTemp = ""
@@ -83,6 +85,15 @@ class KdsServer(
     @Volatile private var dashWeatherAfterTemp = ""
     @Volatile private var weatherFetchAt = 0L
     @Volatile private var weatherFetching = false
+
+    init {
+        val savedAt = dashPrefs.getLong("tofu_at", 0L)
+        val savedTemp = dashPrefs.getString("tofu_temp", "").orEmpty().trim()
+        if (savedTemp.isNotEmpty() && savedAt > 0L && System.currentTimeMillis() - savedAt <= 12 * 3600_000L) {
+            dashTofuTemp = savedTemp
+            dashTofuAt = savedAt
+        }
+    }
 
     private fun soupJsonWithStats(): String {
         val obj = org.json.JSONObject(soup.json())
@@ -174,6 +185,8 @@ class KdsServer(
         obj.put("notice", todos.getNotice())
         obj.put("todos", org.json.JSONObject(todos.listJson()).optJSONArray("items") ?: org.json.JSONArray())
         obj.put("soup", org.json.JSONObject(soup.json()))
+        val now = System.currentTimeMillis()
+        val tofuValid = dashTofuTemp.isNotEmpty() && (dashTofuAt == 0L || now - dashTofuAt <= 12 * 3600_000L)
         obj.put("dash", org.json.JSONObject()
             .put("weatherToday", dashWeatherToday)
             .put("weatherTodayTemp", dashWeatherTodayTemp)
@@ -181,7 +194,8 @@ class KdsServer(
             .put("weatherTemp", dashWeatherTemp)
             .put("weatherAfter", dashWeatherAfter)
             .put("weatherAfterTemp", dashWeatherAfterTemp)
-            .put("tofuTemp", dashTofuTemp)
+            .put("tofuTemp", if (tofuValid) dashTofuTemp else "")
+            .put("tofuUpdatedAt", if (tofuValid) dashTofuAt else 0L)
             .put("cooker", soup.cookerStatus().ifEmpty { dashCookerStatus }))
         return obj.toString()
     }
@@ -276,12 +290,36 @@ class KdsServer(
             method == "POST" && path == "/api/notice" ->
                 send(sock, 200, "application/json; charset=utf-8", todos.setNotice(q("text").orEmpty()).toByteArray())
             method == "POST" && path == "/api/dash" -> {
-                q("tofu")?.trim()?.let { if (it.isNotEmpty()) dashTofuTemp = it }
+                q("tofu")?.trim()?.let {
+                    if (it.isNotEmpty()) {
+                        val now = System.currentTimeMillis()
+                        dashTofuTemp = it
+                        dashTofuAt = now
+                        dashPrefs.edit().putString("tofu_temp", it).putLong("tofu_at", now).apply()
+                    }
+                }
                 val cookerQ = q("cooker")?.trim().orEmpty()
                 val powerQ = q("power")?.trim()?.toDoubleOrNull()
                 if (cookerQ.isNotEmpty() || powerQ != null) {
                     val resolved = soup.updateCookerStatus(cookerQ, powerQ)
                     if (resolved.isNotEmpty()) dashCookerStatus = resolved
+                }
+                send(sock, 200, "application/json", "{\"ok\":true}".toByteArray())
+            }
+            method == "POST" && path == "/api/dash/refresh" -> {
+                weatherFetchAt = 0L
+                refreshWeatherIfDue()
+                RemoteConfig.refreshIfDue()
+                Diag.add("대시보드 수동 새로고침 요청")
+                thread(name = "dash-ha-refresh", isDaemon = true) {
+                    runCatching {
+                        val conn = (URL("http://192.168.0.45/api/webhook/chodang_dash_refresh").openConnection() as HttpURLConnection).apply {
+                            requestMethod = "POST"
+                            connectTimeout = 2000
+                            readTimeout = 2000
+                        }
+                        try { conn.responseCode } finally { conn.disconnect() }
+                    }
                 }
                 send(sock, 200, "application/json", "{\"ok\":true}".toByteArray())
             }

@@ -68,6 +68,7 @@ class Kitchen(context: Context) {
     private var countChodang = 0
     private var countJjamppong = 0
     private var countJeyuk = 0
+    private val menuCounts = LinkedHashMap<String, Int>()
 
     private fun todayStr(now: Long) = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(now))
 
@@ -79,6 +80,7 @@ class Kitchen(context: Context) {
         countChodang = 0
         countJjamppong = 0
         countJeyuk = 0
+        menuCounts.clear()
         saveStats()
     }
 
@@ -90,17 +92,25 @@ class Kitchen(context: Context) {
                 name.contains("짬뽕순두부") -> countJjamppong = (countJjamppong + d).coerceAtLeast(0)
                 name.contains("제육") -> countJeyuk = (countJeyuk + d).coerceAtLeast(0)
             }
+            val clean = name.trim()
+            if (clean.isNotEmpty() && forKitchen(clean)) {
+                val next = (menuCounts[clean] ?: 0) + d
+                if (next > 0) menuCounts[clean] = next else menuCounts.remove(clean)
+            }
         }
         saveStats()
     }
 
     private fun saveStats() {
+        val mc = JSONObject()
+        menuCounts.forEach { (k, v) -> if (v > 0) mc.put(k, v) }
         prefs.edit()
             .putString("stats_day", statsDay)
             .putLong("paid_sales", paidSales)
             .putInt("cnt_chodang", countChodang)
             .putInt("cnt_jjamppong", countJjamppong)
             .putInt("cnt_jeyuk", countJeyuk)
+            .putString("menu_counts", mc.toString())
             .apply()
     }
 
@@ -118,6 +128,13 @@ class Kitchen(context: Context) {
     @Synchronized fun statsJson(now: Long = System.currentTimeMillis()): JSONObject {
         ensureStatsDay(now)
         val total = paidSales + activeSales
+        val topArr = JSONArray()
+        menuCounts.entries
+            .filter { it.value > 0 }
+            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+            .forEach { (name, qty) ->
+                topArr.put(JSONObject().put("name", name).put("qty", qty))
+            }
         return JSONObject()
             .put("paidSales", paidSales)
             .put("activeSales", activeSales)
@@ -125,6 +142,7 @@ class Kitchen(context: Context) {
             .put("chodang", countChodang)
             .put("jjamppong", countJjamppong)
             .put("jeyuk", countJeyuk)
+            .put("topMenus", topArr)
     }
 
     /** 주방 방송 연결 (테이블, 문장 조각) / (전체 문장) */
@@ -365,6 +383,20 @@ class Kitchen(context: Context) {
         countChodang = prefs.getInt("cnt_chodang", 0)
         countJjamppong = prefs.getInt("cnt_jjamppong", 0)
         countJeyuk = prefs.getInt("cnt_jeyuk", 0)
+        menuCounts.clear()
+        if (prefs.contains("menu_counts")) {
+            runCatching {
+                val mc = JSONObject(prefs.getString("menu_counts", "{}") ?: "{}")
+                mc.keys().forEach { k ->
+                    val v = mc.optInt(k, 0)
+                    if (v > 0) menuCounts[k] = v
+                }
+            }
+        } else {
+            if (countChodang > 0) menuCounts["초당순두부"] = countChodang
+            if (countJjamppong > 0) menuCounts["짬뽕순두부"] = countJjamppong
+            if (countJeyuk > 0) menuCounts["제육불고기"] = countJeyuk
+        }
         ensureStatsDay(System.currentTimeMillis())
         runCatching {
             val arr = JSONArray(prefs.getString("tickets", "[]"))
