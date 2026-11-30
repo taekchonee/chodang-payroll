@@ -1522,25 +1522,27 @@ input[type=range]{
     const lastPotIdx = pots.length - 1;
     const hasRecentDone = started && rawDoneMin >= 0 && rawDoneMin < 90 && lastPotIdx >= 0 && Number(pots[lastPotIdx]) >= 95;
 
-    const cookItems = cooking.length > 0
-      ? cooking.map((m) => ({
-          type: 'cook',
-          pct: 0,
-          label: cookerCooking ? `전력 취사중(${m}분)` : `취사중(${m}분 남음)`,
-          now: false,
-          idx: -1,
-          extra: `${m}분`
-        }))
-      : (cookerCooking
-          ? [{
-              type: 'cook',
-              pct: 0,
-              label: `전력 감지 · ${cookerStatus || '취사중'}`,
-              now: false,
-              idx: -1,
-              extra: '전력'
-            }]
-          : []);
+    const cookItems = [];
+    if (cookerCooking) {
+      cookItems.push({
+        type: 'cook',
+        pct: 0,
+        label: `전력 · ${cookerStatus || '취사중'}`,
+        now: false,
+        idx: -1,
+        extra: '실시간'
+      });
+    }
+    cooking.forEach((m) => {
+      cookItems.push({
+        type: 'cook',
+        pct: 0,
+        label: `수동(${m}분 남음)`,
+        now: false,
+        idx: -1,
+        extra: `${m}분`
+      });
+    });
 
     const list = started
       ? [
@@ -1583,23 +1585,22 @@ input[type=range]{
     });
     card.appendChild(vWrap);
 
-    if (hasCooking || hasRecentDone) {
+    if (cookerStatus || cooking.length || hasRecentDone) {
       const pills = document.createElement('div');
       pills.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-top:10px';
+      if (cookerStatus) {
+        const sp = document.createElement('span');
+        sp.className = cookerCooking ? 'badge badge-warn-soft' : 'badge badge-subtle';
+        sp.textContent = `전력 상태 · ${cookerStatus}`;
+        pills.appendChild(sp);
+      }
       if (cooking.length) {
-        cooking.forEach((m, idx) => {
+        cooking.forEach((m) => {
           const sp = document.createElement('span');
           sp.className = 'badge badge-warn-soft';
-          sp.textContent = cookerCooking && idx === 0
-            ? `전력 감지 · 취사중(${m}분 남음)`
-            : `취사중(${m}분 남음)`;
+          sp.textContent = `수동 타이머(${m}분 남음)`;
           pills.appendChild(sp);
         });
-      } else if (cookerCooking) {
-        const sp = document.createElement('span');
-        sp.className = 'badge badge-warn-soft';
-        sp.textContent = `전력 감지 · ${cookerStatus || '취사중'}`;
-        pills.appendChild(sp);
       }
       if (hasRecentDone) {
         const sp = document.createElement('span');

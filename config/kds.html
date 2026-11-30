@@ -879,13 +879,17 @@ function renderIdleBoard(){
       const rawDoneMin=doneAt>0?Math.max(0,Math.floor((now()-doneAt)/60000)):(typeof it.riceDoneMin==='number'?it.riceDoneMin:-1);
       const lastPotIdx=potsArr.length-1;
       const hasRecentDone=it.started&&rawDoneMin>=0&&rawDoneMin<90&&lastPotIdx>=0&&Number(potsArr[lastPotIdx])>=95;
-      const cookerTxt=String(dash.cooker||it.cookerStatus||'');
-      const isCooking=cookingArr.length>0||!!it.cookerCooking||(cookerTxt.includes('취사')&&!cookerTxt.includes('완료'));
+      const cookerTxt=String(dash.cooker||it.cookerStatus||'').trim();
+      const cookerCooking=!!it.cookerCooking||(cookerTxt.includes('취사')&&!cookerTxt.includes('완료'));
+      const isCooking=cookerCooking||cookingArr.length>0;
       const isDanger=it.low&&!isCooking;
       let badge='<div class="mc-badge b-ok">여유</div>';
       let sub='';
-      if(cookingArr.length>0){
-        badge='<div class="mc-badge b-blue">취사중 '+cookingArr[0]+'분 남음</div>';
+      if(cookerCooking){
+        badge='<div class="mc-badge b-blue">'+esc(cookerTxt||'취사중')+'</div>';
+        if(it.low) sub='<div class="soup-sub s-warn">부족 주의</div>';
+      }else if(cookingArr.length>0){
+        badge='<div class="mc-badge b-blue">수동 취사 '+cookingArr[0]+'분 남음</div>';
         if(it.low) sub='<div class="soup-sub s-warn">부족 주의</div>';
       }else if(isDanger){
         badge='<div class="mc-badge b-red">밥 지으세요</div>';
@@ -894,10 +898,10 @@ function renderIdleBoard(){
         badge=rawDoneMin<15
           ?'<div class="mc-badge b-teal">취사완료('+rawDoneMin+'분)<br>밥 저어주세요</div>'
           :'<div class="mc-badge b-teal">취사완료 '+rawDoneMin+'분 지남</div>';
-      }else if(isCooking){
-        badge='<div class="mc-badge b-blue">취사 중</div>';
       }else if(it.low){
         badge='<div class="mc-badge b-amber">밥 지으세요</div>';
+      }else if(cookerTxt){
+        sub='<div class="soup-sub">밥솥 '+esc(cookerTxt)+'</div>';
       }
       const v=it.started?((it.remain||0)+'<small>공기</small>'):'--';
       const rowCls='soup-row'+(isDanger?' rice-danger':(it.low?' soup-warn':(hasRecentDone&&!isCooking?' rice-done':'')));

@@ -164,16 +164,14 @@ class RiceWidgetProvider : AppWidgetProvider() {
             val isJustDone = hasRecentDone && idx == lastPotIdx
             pots += PotDraw(pct = if (isJustDone) 100 else pct, justDone = isJustDone)
         }
+        if (cookerCooking) {
+            pots += PotDraw(pct = 0, cookingMin = -1)
+        }
         val cookArr = rice.optJSONArray("cooking")
-        var addedCook = 0
         if (cookArr != null) {
             for (i in 0 until cookArr.length()) {
                 pots += PotDraw(pct = 0, cookingMin = cookArr.optInt(i, 0))
-                addedCook++
             }
-        }
-        if (addedCook == 0 && cookerCooking) {
-            pots += PotDraw(pct = 0, cookingMin = -1)
         }
 
         return RiceState(

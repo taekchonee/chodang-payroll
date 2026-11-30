@@ -56,6 +56,15 @@ class Soup(context: Context) {
             val o = JSONObject(prefs.getString("last", "{}"))
             o.keys().forEach { t -> val m = o.getJSONObject(t); last[t] = m.keys().asSequence().associateWith { m.getInt(it) }.toMutableMap() }
         }
+        // 직전 버전에서 /api/dash?cooker=취사중 수신 시 임의로 만든 40분 자동 타이머 잔여분 1회 정리
+        if (!prefs.getBoolean("migrated_no_auto_cook_v2", false)) {
+            val st = prefs.getString("cooker_status", "").orEmpty().trim()
+            val ed = prefs.edit().putBoolean("migrated_no_auto_cook_v2", true)
+            if (!isCookerStatusCooking(st)) {
+                ed.putString("rice_cook", "[]")
+            }
+            ed.apply()
+        }
     }
 
     private fun pots() = RemoteConfig.soups
@@ -89,7 +98,7 @@ class Soup(context: Context) {
         val st = prefs.getString("cooker_status", "").orEmpty().trim()
         if (st.isEmpty()) return ""
         val at = prefs.getLong("cooker_status_at", 0L)
-        return if (at > 0L && now - at <= 3 * 3600_000L) st else ""
+        return if (at > 0L && (prefs.getString("cooker_status_day", "") == today(now) || now - at <= 12 * 3600_000L)) st else ""
     }
 
     private fun activeCooking(now: Long): List<Long> {
@@ -98,38 +107,25 @@ class Soup(context: Context) {
         return cooking().filter { it > now }
     }
 
-    /** HA 스마트플러그 전력량 기반 밥솥 상태 반영 (/api/dash?cooker=...) */
+    /** HA 스마트플러그 전력량 기반 밥솥 실제 상태 반영 (/api/dash?cooker=...) — 임의 40분 타이머를 만들지 않고 실시간 상태만 그대로 유지 */
     @Synchronized fun updateCookerStatus(status: String) {
         val now = System.currentTimeMillis()
         val clean = status.trim()
         if (clean.isEmpty()) return
         val prev = cookerStatus(now)
-        val wasCooking = isCookerStatusCooking(prev)
-        val isNowCooking = isCookerStatusCooking(clean)
-        prefs.edit().putString("cooker_status", clean).putLong("cooker_status_at", now).apply()
-
-        if (isNowCooking) {
-            val t = today(now)
-            val current = if (started(RICE) || prefs.getString("rice_cook_day", "") == t) {
-                cooking().filter { it > now }.toMutableList()
+        val ed = prefs.edit()
+            .putString("cooker_status", clean)
+            .putLong("cooker_status_at", now)
+            .putString("cooker_status_day", today(now))
+        if (prev != clean) {
+            ed.putLong("cooker_state_since", now)
+            if (prev.isNotEmpty()) {
+                Diag.add("밥솥 전력 상태 변경: $prev → $clean")
             } else {
-                mutableListOf()
+                Diag.add("밥솥 전력 상태 수신: $clean")
             }
-            val recentDone = now - prefs.getLong("rice_done_at", 0L) < 2 * 60_000L
-            if (current.isEmpty() && !recentDone && (!wasCooking || now - lastAutoCookAt >= 5 * 60_000L)) {
-                current += now + rice().cookMin * 60_000L
-                lastAutoCookAt = now
-                lastRiceOpenAt = now
-                prefs.edit()
-                    .putString("rice_cook", JSONArray(current).toString())
-                    .putString("rice_cook_day", t)
-                    .putBoolean("alerted_rice", false)
-                    .apply()
-                Diag.add("공기밥 전력 감지 취사중($clean) → ${rice().cookMin}분 타이머 자동 시작")
-            }
-        } else if (wasCooking) {
-            Diag.add("밥솥 전력 상태 변경: $prev → $clean")
         }
+        ed.apply()
     }
 
     // ---------------- 바트 저장 ----------------
@@ -258,10 +254,6 @@ class Soup(context: Context) {
         if (key == RICE) {
             val t = today(now)
             val existing = activeCooking(now)
-            if (!manual && existing.isNotEmpty() && now - lastAutoCookAt < 90_000L) {
-                Diag.add("공기밥 전력 감지 취사중 중복 요청 병합")
-                return true
-            }
             snapshot(key)
             if (!started(RICE)) {
                 prefs.edit().putString("rice_pots", "[0.0]").putString("rice_day", t)
@@ -274,11 +266,10 @@ class Soup(context: Context) {
             }
             val c = cooking().apply { add(now + rice().cookMin * 60_000L) }
             lastRiceOpenAt = now
-            if (!manual) lastAutoCookAt = now
             prefs.edit().putString("rice_cook", JSONArray(c).toString())
                 .putString("rice_cook_day", t)
                 .putBoolean("alerted_rice", false).apply()
-            Diag.add("공기밥 새로 지음 (${rice().cookMin}분 뒤 +${rice().perPot}공기)")
+            Diag.add("공기밥 새로 지음${if (manual) "(수동)" else ""} (${rice().cookMin}분 뒤 +${rice().perPot}공기)")
             return true
         }
         val p = pots().firstOrNull { it.key == key && it.ready } ?: return false
