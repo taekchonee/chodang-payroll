@@ -1378,19 +1378,41 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun todayDateKey(): String = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(java.util.Date())
+
+    private fun getSavedRecipeWeight(name: String): Double? {
+        val sp = getSharedPreferences("recipe_daily", Context.MODE_PRIVATE)
+        if (sp.getString("date", "") != todayDateKey()) {
+            sp.edit().clear().putString("date", todayDateKey()).apply()
+            return null
+        }
+        val raw = sp.getString("w_$name", null) ?: return null
+        return raw.toDoubleOrNull()
+    }
+
+    private fun saveRecipeWeight(name: String, weight: Double) {
+        val sp = getSharedPreferences("recipe_daily", Context.MODE_PRIVATE)
+        val today = todayDateKey()
+        val ed = sp.edit()
+        if (sp.getString("date", "") != today) ed.clear().putString("date", today)
+        ed.putString("w_$name", weight.toString()).apply()
+    }
+
     private fun showRecipeCalcSheet(r: JSONObject) {
         val name = r.optString("name")
         val baseName = r.optString("baseName")
         val origWeight = (if (r.has("baseAmount")) r.optDouble("baseAmount", 100.0) else r.optDouble("baseWeight", 100.0)).coerceAtLeast(0.1)
         val baseUnit = r.optString("unit").ifEmpty { r.optString("baseUnit", "g") }
-        val origLabel = if (origWeight == origWeight.toLong().toDouble()) "${origWeight.toLong()}" else "$origWeight"
+        val savedWeight = getSavedRecipeWeight(name)
+        val initWeight = savedWeight ?: origWeight
+        val initLabel = if (initWeight == initWeight.toLong().toDouble()) "${initWeight.toLong()}" else "$initWeight"
         val subs = r.optJSONArray("items") ?: r.optJSONArray("ingredients") ?: org.json.JSONArray()
 
         UiKit.showBottomSheet(this, name, "원하는 $baseName 무게($baseUnit)를 입력하면 비율대로 계산합니다") { body, dlg ->
             val ed = UiKit.inputField(
                 ctx = this,
                 hintStr = "$baseName ($baseUnit)",
-                initial = origLabel,
+                initial = initLabel,
                 inputTypeFlags = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
             )
             body.addView(ed, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -1401,10 +1423,7 @@ class MainActivity : Activity() {
             }
             body.addView(listBox)
 
-            fun fmtVal(v: Double): String {
-                val rounded = Math.round(v * 10.0) / 10.0
-                return if (rounded == rounded.toLong().toDouble()) rounded.toLong().toString() else "%.1f".format(Locale.US, rounded)
-            }
+            fun fmtVal(v: Double): String = Math.round(v).toString()
 
             fun recalc(w: Double) {
                 listBox.removeAllViews()
@@ -1435,15 +1454,32 @@ class MainActivity : Activity() {
                     recalc(v)
                 }
             })
-            recalc(origWeight)
+            recalc(initWeight)
 
-            body.addView(
-                UiKit.button(this, "닫기", UiKit.ButtonStyle.SECONDARY, minHeightDp = 46) { dlg.dismiss() }.apply {
-                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = dp(12)
-                    }
+            val btnRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(12)
                 }
+            }
+            btnRow.addView(
+                UiKit.button(this, "닫기", UiKit.ButtonStyle.SECONDARY, minHeightDp = 46) { dlg.dismiss() },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
             )
+            btnRow.addView(
+                UiKit.button(this, "오늘 저장", UiKit.ButtonStyle.PRIMARY, minHeightDp = 46) {
+                    val v = ed.text.toString().trim().toDoubleOrNull()
+                    if (v == null || v <= 0.0) {
+                        toast("올바른 무게를 입력해 주세요")
+                        return@button
+                    }
+                    saveRecipeWeight(name, v)
+                    toast("오늘 자정까지 저장되었습니다")
+                    dlg.dismiss()
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            body.addView(btnRow)
         }
     }
 
