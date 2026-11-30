@@ -46,9 +46,10 @@ class Announcer(context: Context) {
 
     // ---------------- 직원 폰 (매장 와이파이로 문장만 받아 폰 자체 음성으로 읽음) ----------------
 
+    private data class LogEntry(val seq: Long, val text: String, val target: String = "all")
     private val lock = Object()
     private var seq = 0L
-    private val log = ArrayDeque<Pair<Long, String>>()
+    private val log = ArrayDeque<LogEntry>()
     private val phones = mutableMapOf<String, Long>()
 
     /** 직원 폰이 기다리는 요청: since 이후 문장을 돌려주고, 없으면 최대 waitMs 동안 기다림 */
@@ -57,14 +58,16 @@ class Announcer(context: Context) {
         // 처음 붙었거나 포스기 앱이 다시 시작돼 번호가 줄었으면 → 지금 번호만 알려 줌(지난 방송은 다시 안 읽음)
         if (since < 0 || since > seq) return JSONObject().put("seq", seq).put("items", JSONArray())
         val end = System.currentTimeMillis() + waitMs
-        while (log.none { it.first > since }) {
+        while (log.none { it.seq > since }) {
             val left = end - System.currentTimeMillis()
             if (left <= 0) break
             lock.wait(left)
         }
         phones[ip] = System.currentTimeMillis()
         val items = JSONArray()
-        log.filter { it.first > since }.forEach { items.put(JSONObject().put("seq", it.first).put("text", it.second)) }
+        log.filter { it.seq > since }.forEach {
+            items.put(JSONObject().put("seq", it.seq).put("text", it.text).put("target", it.target))
+        }
         JSONObject().put("seq", seq).put("items", items)
     }
 
@@ -74,15 +77,15 @@ class Announcer(context: Context) {
         phones.values.count { now - it < 90_000 }
     }
 
-    /** 문장 그대로 방송: phones=직원 폰, mini=홈미니(홈어시스턴트, 켜져 있을 때) */
-    fun say(text: String, mini: Boolean = true, phones: Boolean = true) {
+    /** 문장 그대로 방송: phones=직원 폰, mini=홈미니(홈어시스턴트, 켜져 있을 때), target=all|owner */
+    fun say(text: String, mini: Boolean = true, phones: Boolean = true, target: String = "all") {
         if (phones) synchronized(lock) {
             seq++
-            log.addLast(seq to text)
+            log.addLast(LogEntry(seq, text, target))
             while (log.size > 50) log.removeFirst()
             lock.notifyAll()
         }
-        if (!mini || !enabled) { Diag.add("주방 방송(폰만): \"$text\""); return }
+        if (!mini || !enabled) { Diag.add("주방 방송(${if (target == "owner") "사장님만" else "폰만"}): \"$text\""); return }
         val target = url
         net.execute {
             var r = ""

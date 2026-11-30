@@ -1924,6 +1924,32 @@ class MainActivity : Activity() {
             iconRes = R.drawable.ic_settings,
             initiallyExpanded = false
         ) { body ->
+            // 0. 사장님 전용 알림 (호출 · AI 보고)
+            val ownerRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val ownerTxt = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            ownerTxt.addView(UiKit.text(this, "사장님 전용 알림 듣기", 14.5f, UiColors.TEXT_PRIMARY, bold = true))
+            ownerTxt.addView(
+                UiKit.text(this, "켜면 사장님 호출·AI 작업 보고까지 모두 듣습니다. 직원 폰은 꺼 두세요.", 12f, UiColors.TEXT_SECONDARY).apply {
+                    setPadding(0, dp(2), dp(8), 0)
+                    setLineSpacing(0f, 1.2f)
+                }
+            )
+            ownerRow.addView(ownerTxt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            ownerRow.addView(
+                android.widget.Switch(this).apply {
+                    isChecked = prefs.ownerMode
+                    setOnCheckedChangeListener { _, checked ->
+                        prefs.ownerMode = checked
+                        toast(if (checked) "사장님 전용 알림 켜짐" else "주방 알림만 듣기")
+                    }
+                }
+            )
+            body.addView(ownerRow)
+            body.addView(UiKit.divider(this, marginV = 14))
+
             // 1. 외부(LTE) 접속
             body.addView(UiKit.text(this, "외부(LTE) 접속", 14.5f, UiColors.TEXT_PRIMARY, bold = true))
             body.addView(

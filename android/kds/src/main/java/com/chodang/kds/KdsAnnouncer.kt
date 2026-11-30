@@ -84,6 +84,7 @@ class KdsAnnouncer(private val ctx: Context, private val port: Int = 8080) {
                     if (lastId >= 0 && arr != null) {
                         for (i in 0 until arr.length()) {
                             val item = arr.optJSONObject(i) ?: continue
+                            if (item.optString("target") == "owner") continue
                             val text = item.optString("text").trim()
                             if (text.isNotEmpty() && queue.size < 10) {
                                 queue.offer(text)

@@ -470,7 +470,9 @@ class AlertService : Service() {
                         sendLog("밀린 방송 ${items.length()}건 건너뜀")
                     } else {
                         for (i in 0 until items.length()) {
-                            val txt = items.getJSONObject(i).getString("text")
+                            val item = items.getJSONObject(i)
+                            if (item.optString("target") == "owner" && !prefs.ownerMode) continue
+                            val txt = item.getString("text")
                             speak(txt)
                             sendLog("방송 읽음: $txt")
                         }
@@ -570,6 +572,7 @@ class Prefs(ctx: Context) {
     var host: String get() = p.getString("host", "") ?: ""; set(v) = p.edit().putString("host", v).apply()
     var extHost: String get() = p.getString("extHost", "taekchonee.iptime.org") ?: "taekchonee.iptime.org"; set(v) = p.edit().putString("extHost", v.trim()).apply()
     var extPort: Int get() = p.getInt("extPort", 8080); set(v) = p.edit().putInt("extPort", v).apply()
+    var ownerMode: Boolean get() = p.getBoolean("ownerMode", false); set(v) = p.edit().putBoolean("ownerMode", v).apply()
     var activeBase: String get() = p.getString("activeBase", "") ?: ""; set(v) = p.edit().putString("activeBase", v).apply()
     var engine: String get() = p.getString("engine", "") ?: ""; set(v) = p.edit().putString("engine", v).apply()
     var voice: String get() = p.getString("voice", "") ?: ""; set(v) = p.edit().putString("voice", v).apply()
