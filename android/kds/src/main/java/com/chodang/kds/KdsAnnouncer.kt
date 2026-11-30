@@ -79,7 +79,7 @@ class KdsAnnouncer(private val ctx: Context, private val port: Int = 8080) {
                     val body = conn.inputStream.bufferedReader().readText()
                     conn.disconnect()
                     val obj = JSONObject(body)
-                    val nextId = obj.optLong("last", lastId)
+                    val nextId = if (obj.has("seq")) obj.optLong("seq", lastId) else obj.optLong("last", lastId)
                     val arr = obj.optJSONArray("items")
                     if (lastId >= 0 && arr != null) {
                         for (i in 0 until arr.length()) {
