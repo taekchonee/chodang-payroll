@@ -224,6 +224,7 @@ class VesselView(ctx: Context) : View(ctx) {
         }
 
         // 스테인리스 내부 배경 그라데이션
+        fill.alpha = 255
         fill.shader = LinearGradient(x, y, x + w, by, Color.parseColor("#F8FAFC"), Color.parseColor("#E9EEF4"), Shader.TileMode.CLAMP)
         c.drawPath(body, fill)
 
@@ -234,6 +235,7 @@ class VesselView(ctx: Context) : View(ctx) {
             val fy = by - (vesselH - 4 * d) * p
             c.save()
             c.clipPath(body)
+            fill.alpha = 255
             fill.shader = LinearGradient(x, fy, x, by, topC, botC, Shader.TileMode.CLAMP)
             c.drawRect(x - 2, fy, x + w + 2, by + 2, fill)
             // 수면 하이라이트 라인
@@ -243,6 +245,7 @@ class VesselView(ctx: Context) : View(ctx) {
             // 좌측 유리/스테인리스 반사광 하이라이트
             fill.color = Color.parseColor("#28FFFFFF")
             c.drawRect(x + ins + 4 * d, y + 3 * d, x + ins + (if (big) 14f else 8f) * d, by - 4 * d, fill)
+            fill.alpha = 255
             c.restore()
         }
 
@@ -300,6 +303,7 @@ class VesselView(ctx: Context) : View(ctx) {
         val corner = (if (big) 20f else if (dense) 9f else 13f) * d
 
         // 내부 배경
+        fill.alpha = 255
         fill.shader = if (cook) {
             null
         } else {
@@ -309,22 +313,24 @@ class VesselView(ctx: Context) : View(ctx) {
         c.drawRoundRect(body, corner, corner, fill)
         fill.shader = null
 
-        // 밥 채움 그라데이션
+        // 밥 채움 그라데이션 (선명한 웜 골드-앰버 톤)
         val p = it.pct.coerceIn(0, 100) / 100f
         if (!cook && p > 0f) {
             val fy = body.bottom - (body.height() - 4 * d) * p
             val clipPath = Path().apply { addRoundRect(body, corner, corner, Path.Direction.CW) }
             c.save()
             c.clipPath(clipPath)
-            fill.shader = LinearGradient(body.left, fy, body.left, body.bottom, Color.parseColor("#FDF8E7"), Color.parseColor("#E5D5AE"), Shader.TileMode.CLAMP)
+            fill.alpha = 255
+            fill.shader = LinearGradient(body.left, fy, body.left, body.bottom, Color.parseColor("#F5CF74"), Color.parseColor("#C78A26"), Shader.TileMode.CLAMP)
             c.drawRect(body.left, fy, body.right, body.bottom, fill)
             // 밥 표면 하이라이트
             fill.shader = null
-            fill.color = Color.parseColor("#FFFDF7")
+            fill.color = Color.parseColor("#A86F18")
             c.drawRect(body.left, fy, body.right, fy + (if (big) 4f else 2.5f) * d, fill)
             // 미세 반사광
             fill.color = Color.parseColor("#33FFFFFF")
             c.drawRect(body.left + 4 * d, body.top + 4 * d, body.left + (if (big) 14f else 7f) * d, body.bottom - 5 * d, fill)
+            fill.alpha = 255
             c.restore()
         }
 
