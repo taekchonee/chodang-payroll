@@ -42,9 +42,20 @@ class Soup(context: Context) {
         const val UNDO_MS = 15_000L
         const val RICE_DONE_SAY = "취사가 완료되었습니다. 밥을 저어주세요"
         const val RICE_STIR_DELAY_MS = 5L * 60_000L
+        const val PHASE_COOKING = "cooking"
+        const val PHASE_WARMING = "warming"
+        const val PHASE_IDLE = "idle"
         /** 1/4 바트 : 1/2 바트 = 1 : 1.5 → 1배치의 0.4 / 0.6 */
         val VATS = listOf("1/4" to 0.4, "1/2" to 0.6)
     }
+
+    private data class CookerState(
+        val phase: String,
+        val label: String,
+        val sinceAt: Long,
+        val remainMin: Int,
+        val warmMin: Int
+    )
 
     private val prefs = context.applicationContext.getSharedPreferences("soup", Context.MODE_PRIVATE)
     private val last = mutableMapOf<String, MutableMap<String, Int>>()
@@ -74,12 +85,36 @@ class Soup(context: Context) {
             }
             saveLast()
         }
-        // 직전 버전에서 /api/dash?cooker=취사중 수신 시 임의로 만든 40분 자동 타이머 잔여분 1회 정리
-        if (!prefs.getBoolean("migrated_no_auto_cook_v2", false)) {
+        // 3단계 전력 상태(취사중·보온중·대기중) 통합 마이그레이션 1회 정리
+        if (!prefs.getBoolean("migrated_cooker_3stage_v1", false)) {
+            val now = System.currentTimeMillis()
             val st = prefs.getString("cooker_status", "").orEmpty().trim()
-            val ed = prefs.edit().putBoolean("migrated_no_auto_cook_v2", true)
-            if (!isCookerStatusCooking(st)) {
-                ed.putString("rice_cook", "[]")
+            val phase = normalizeCookerPhase(st, null).ifEmpty { PHASE_IDLE }
+            val ed = prefs.edit()
+                .putBoolean("migrated_cooker_3stage_v1", true)
+                .putString("cooker_phase", phase)
+                .putString("cooker_status", phaseLabel(phase))
+            when (phase) {
+                PHASE_COOKING -> {
+                    val since = prefs.getLong("cooker_phase_since", 0L)
+                        .takeIf { it > 0L }
+                        ?: prefs.getLong("cooker_state_since", 0L).takeIf { it > 0L }
+                        ?: now
+                    ed.putLong("cooker_phase_since", since)
+                }
+                PHASE_WARMING -> {
+                    val since = prefs.getLong("cooker_phase_since", 0L)
+                        .takeIf { it > 0L }
+                        ?: prefs.getLong("rice_done_at", 0L).takeIf { it > 0L }
+                        ?: now
+                    ed.putLong("cooker_phase_since", since)
+                }
+                else -> {
+                    ed.putLong("cooker_phase_since", 0L)
+                        .putLong("rice_done_at", 0L)
+                        .putBoolean("rice_stir_reminded", false)
+                        .putString("rice_cook", "[]")
+                }
             }
             ed.apply()
         }
@@ -109,15 +144,70 @@ class Soup(context: Context) {
         }
     }
 
-    private fun isCookerStatusCooking(status: String): Boolean =
-        status.contains("취사") && !status.contains("완료")
-
-    @Synchronized fun cookerStatus(now: Long = System.currentTimeMillis()): String {
-        val st = prefs.getString("cooker_status", "").orEmpty().trim()
-        if (st.isEmpty()) return ""
-        val at = prefs.getLong("cooker_status_at", 0L)
-        return if (at > 0L && (prefs.getString("cooker_status_day", "") == today(now) || now - at <= 12 * 3600_000L)) st else ""
+    private fun normalizeCookerPhase(status: String, powerWatts: Double?): String {
+        val clean = status.trim()
+        val lower = clean.lowercase(Locale.US)
+        return when {
+            clean.contains("취사") && !clean.contains("완료") -> PHASE_COOKING
+            clean.contains("보온") || clean.contains("완료") || lower == "warming" || lower == "warm" -> PHASE_WARMING
+            clean.contains("대기") || clean.contains("꺼짐") || clean.contains("종료") || lower == "idle" || lower == "off" || lower == "standby" -> PHASE_IDLE
+            lower == "cooking" || lower == "cook" -> PHASE_COOKING
+            powerWatts != null -> when {
+                powerWatts >= 250.0 -> PHASE_COOKING
+                powerWatts >= 15.0 -> PHASE_WARMING
+                else -> PHASE_IDLE
+            }
+            else -> ""
+        }
     }
+
+    private fun phaseLabel(phase: String): String = when (phase) {
+        PHASE_COOKING -> "취사중"
+        PHASE_WARMING -> "보온중"
+        else -> "대기중"
+    }
+
+    private fun rawCookerPhase(now: Long = System.currentTimeMillis()): String {
+        val at = prefs.getLong("cooker_status_at", 0L)
+        val fresh = at > 0L && (prefs.getString("cooker_status_day", "") == today(now) || now - at <= 12 * 3600_000L)
+        if (!fresh) return PHASE_IDLE
+        val stored = prefs.getString("cooker_phase", "").orEmpty().trim()
+        if (stored == PHASE_COOKING || stored == PHASE_WARMING || stored == PHASE_IDLE) return stored
+        return normalizeCookerPhase(prefs.getString("cooker_status", "").orEmpty(), null).ifEmpty { PHASE_IDLE }
+    }
+
+    private fun resolveCookerState(now: Long = System.currentTimeMillis()): CookerState {
+        val cookMin = rice().cookMin.coerceAtLeast(1)
+        val rawPhase = rawCookerPhase(now)
+        val manualActive = activeCooking(now)
+        return when {
+            rawPhase == PHASE_COOKING -> {
+                val since = prefs.getLong("cooker_phase_since", 0L).takeIf { it > 0L } ?: now
+                val powerEnd = since + cookMin * 60_000L
+                val endAt = manualActive.firstOrNull()?.let { minOf(it, powerEnd) } ?: powerEnd
+                val remMin = kotlin.math.ceil(((endAt - now) / 60_000.0).coerceAtLeast(0.0)).toInt()
+                CookerState(PHASE_COOKING, "취사중", since, remMin, -1)
+            }
+            manualActive.isNotEmpty() -> {
+                val endAt = manualActive.first()
+                val remMin = kotlin.math.ceil(((endAt - now) / 60_000.0).coerceAtLeast(0.0)).toInt()
+                val since = (endAt - cookMin * 60_000L).coerceAtLeast(0L)
+                CookerState(PHASE_COOKING, "취사중", since, remMin, -1)
+            }
+            rawPhase == PHASE_WARMING -> {
+                val since = prefs.getLong("cooker_phase_since", 0L)
+                    .takeIf { it > 0L }
+                    ?: prefs.getLong("rice_done_at", 0L).takeIf { it > 0L }
+                    ?: now
+                val warmMin = ((now - since) / 60_000L).toInt().coerceAtLeast(0)
+                CookerState(PHASE_WARMING, "보온중", since, -1, warmMin)
+            }
+            else -> CookerState(PHASE_IDLE, "대기중", 0L, -1, -1)
+        }
+    }
+
+    @Synchronized fun cookerStatus(now: Long = System.currentTimeMillis()): String =
+        resolveCookerState(now).label
 
     private fun activeCooking(now: Long): List<Long> {
         val t = today(now)
@@ -125,25 +215,49 @@ class Soup(context: Context) {
         return cooking().filter { it > now }
     }
 
-    /** HA 스마트플러그 전력량 기반 밥솥 실제 상태 반영 (/api/dash?cooker=...) — 임의 40분 타이머를 만들지 않고 실시간 상태만 그대로 유지 */
-    @Synchronized fun updateCookerStatus(status: String) {
+    /** HA 스마트플러그 실시간 전력량 기반 3단계(취사중·보온중·대기중) 반영 (/api/dash?cooker=...&power=...) */
+    @Synchronized fun updateCookerStatus(status: String, powerWatts: Double? = null): String {
         val now = System.currentTimeMillis()
-        val clean = status.trim()
-        if (clean.isEmpty()) return
-        val prev = cookerStatus(now)
+        val nextPhase = normalizeCookerPhase(status, powerWatts)
+        if (nextPhase.isEmpty()) return ""
+        val prevPhase = rawCookerPhase(now)
+        val prevSince = prefs.getLong("cooker_phase_since", 0L)
+        val label = phaseLabel(nextPhase)
         val ed = prefs.edit()
-            .putString("cooker_status", clean)
+            .putString("cooker_phase", nextPhase)
+            .putString("cooker_status", label)
             .putLong("cooker_status_at", now)
             .putString("cooker_status_day", today(now))
-        if (prev != clean) {
-            ed.putLong("cooker_state_since", now)
-            if (prev.isNotEmpty()) {
-                Diag.add("밥솥 전력 상태 변경: $prev → $clean")
-            } else {
-                Diag.add("밥솥 전력 상태 수신: $clean")
+        var autoFinishCook = false
+        if (prevPhase != nextPhase) {
+            when (nextPhase) {
+                PHASE_COOKING -> {
+                    ed.putLong("cooker_phase_since", now)
+                        .putLong("rice_done_at", 0L)
+                        .putBoolean("rice_stir_reminded", false)
+                }
+                PHASE_WARMING -> {
+                    ed.putLong("cooker_phase_since", now)
+                    if (prevPhase == PHASE_COOKING && prevSince > 0L && now - prevSince >= 15L * 60_000L) {
+                        autoFinishCook = true
+                    }
+                }
+                else -> {
+                    ed.putLong("cooker_phase_since", 0L)
+                        .putLong("rice_done_at", 0L)
+                        .putBoolean("rice_stir_reminded", false)
+                }
             }
+            val pTag = if (powerWatts != null) " (${"%.0f".format(powerWatts)}W)" else ""
+            Diag.add("밥솥 단계 변경: ${phaseLabel(prevPhase)} → $label$pTag")
+        } else if (nextPhase != PHASE_IDLE && prevSince <= 0L) {
+            ed.putLong("cooker_phase_since", now)
         }
         ed.apply()
+        if (autoFinishCook) {
+            finishRiceCook(manual = false)
+        }
+        return label
     }
 
     // ---------------- 바트 저장 ----------------
@@ -375,13 +489,18 @@ class Soup(context: Context) {
         if (hadCooking) c.removeAt(0)
         val a = riceAmts().filter { it > 0.001 }.toMutableList()
         a += rice().perPot.toDouble()
+        val prevPhase = rawCookerPhase(now)
         val ed = prefs.edit().putString("rice_cook", JSONArray(c).toString())
             .putString("rice_cook_day", t)
             .putLong("rice_done_at", now)
             .putBoolean("rice_stir_reminded", false)
             .putBoolean("alerted_rice", false)
-        if (isCookerStatusCooking(cookerStatus(now))) {
-            ed.putString("cooker_status", "보온").putLong("cooker_status_at", now)
+            .putString("cooker_phase", PHASE_WARMING)
+            .putString("cooker_status", "보온중")
+            .putLong("cooker_status_at", now)
+            .putString("cooker_status_day", t)
+        if (prevPhase != PHASE_WARMING || prefs.getLong("cooker_phase_since", 0L) <= 0L) {
+            ed.putLong("cooker_phase_since", now)
         }
         ed.apply()
         saveRice(a)
@@ -487,7 +606,14 @@ class Soup(context: Context) {
         val f = if (exp >= 5) (used / exp).coerceIn(0.6, 1.6) else 1.0
         val close = r.closeMin.toDouble()
         val remain = riceAmts().sum()
-        val cook = cooking()
+        val cook = cooking().toMutableList()
+        // 실시간 전력 기반 취사중이 3분 이상 지속 중이고 수동 타이머가 없으면 1솥 진행 중으로 예측에 반영
+        if (cook.isEmpty() && rawCookerPhase(now) == PHASE_COOKING) {
+            val since = prefs.getLong("cooker_phase_since", 0L)
+            if (since > 0L && now - since >= 3L * 60_000L) {
+                cook += (since + r.cookMin * 60_000L)
+            }
+        }
         val toClose = usage(m, close, wk) * f
         var cum = 0.0; var runOut = -1; var t = m
         while (t < close) {
@@ -547,6 +673,11 @@ class Soup(context: Context) {
             prefs.edit().putString("rice_cook", JSONArray(c).toString())
                 .putLong("rice_done_at", now)
                 .putBoolean("rice_stir_reminded", false)
+                .putString("cooker_phase", PHASE_WARMING)
+                .putString("cooker_status", "보온중")
+                .putLong("cooker_phase_since", now)
+                .putLong("cooker_status_at", now)
+                .putString("cooker_status_day", today(now))
                 .apply()
             saveRice(a)
             Diag.add("공기밥 다 지음 → ${a.sum().roundToInt()}공기 남음 · 밥 젓기 1차 방송")
@@ -610,18 +741,23 @@ class Soup(context: Context) {
         val avgBowls = usage(0.0, 1440.0, wkToday)
         o.put("weekend", wkToday).put("avgBowls", avgBowls.roundToInt())
             .put("avgPots", if (rc.perPot > 0) (avgBowls / rc.perPot * 10).roundToInt() / 10.0 else 0.0)
-        val cStatus = cookerStatus(now)
-        val cCooking = isCookerStatusCooking(cStatus)
-        val cUpdatedAt = prefs.getLong("cooker_status_at", 0L)
-        o.put("cookerStatus", cStatus)
-            .put("cookerCooking", cCooking)
-            .put("cookerUpdatedAt", cUpdatedAt)
         if (started(RICE)) {
             tick(now)
+        }
+        val cs = resolveCookerState(now)
+        val cUpdatedAt = prefs.getLong("cooker_status_at", 0L)
+        o.put("cookerPhase", cs.phase)
+            .put("cookerStatus", cs.label)
+            .put("cookerCooking", cs.phase == PHASE_COOKING)
+            .put("cookerSince", cs.sinceAt)
+            .put("cookerRemainMin", cs.remainMin)
+            .put("cookerWarmMin", cs.warmMin)
+            .put("cookerUpdatedAt", cUpdatedAt)
+        if (started(RICE)) {
             val a = riceAmts()
             val pl = plan(now)
-            val doneAt = prefs.getLong("rice_done_at", 0L)
-            val doneMin = if (doneAt > 0L && now >= doneAt) ((now - doneAt) / 60_000L).toInt() else -1
+            val doneAt = if (cs.phase == PHASE_WARMING) cs.sinceAt else 0L
+            val doneMin = if (cs.phase == PHASE_WARMING) cs.warmMin else -1
             o.put("remain", a.sum().roundToInt()).put("potsNow", (a.sum() / rc.perPot * 10).roundToInt() / 10.0)
                 .put("pots", JSONArray(a.map { (it / rc.perPot * 100).roundToInt().coerceIn(0, 100) }))
                 .put("cooking", JSONArray(cooking().map { kotlin.math.ceil(((it - now) / 60_000.0).coerceAtLeast(0.0)).toInt() }))

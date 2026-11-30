@@ -52,7 +52,7 @@ class RiceWidgetProvider : AppWidgetProvider() {
         }
     }
 
-    private data class PotDraw(val pct: Int, val cookingMin: Int? = null, val justDone: Boolean = false)
+    private data class PotDraw(val pct: Int, val cookingMin: Int? = null)
 
     private data class RiceState(
         val ready: Boolean,
@@ -61,9 +61,9 @@ class RiceWidgetProvider : AppWidgetProvider() {
         val potsNow: Double,
         val low: Boolean,
         val say: String,
-        val riceDoneAt: Long,
-        val riceDoneMin: Int,
-        val hasRecentDone: Boolean,
+        val cookerPhase: String,
+        val cookerRemainMin: Int,
+        val cookerWarmMin: Int,
         val pots: List<PotDraw>
     )
 
@@ -136,6 +136,7 @@ class RiceWidgetProvider : AppWidgetProvider() {
             .firstOrNull { it.optString("kind") == "rice" } ?: return null
 
         val started = rice.optBoolean("started", false)
+        val cookMin = rice.optInt("cookMin", 40).coerceAtLeast(1)
         val doneAt = rice.optLong("riceDoneAt", 0L)
         val rawDoneMin = if (doneAt > 0L) {
             ((System.currentTimeMillis() - doneAt) / 60_000L).toInt().coerceAtLeast(0)
@@ -147,31 +148,43 @@ class RiceWidgetProvider : AppWidgetProvider() {
         } else {
             activeBase?.let { fetchDashCooker(it) }.orEmpty()
         }
-        val cookerCooking = rice.optBoolean("cookerCooking", false) ||
-            (cookerStatus.contains("취사") && !cookerStatus.contains("완료"))
+        val cookArr = rice.optJSONArray("cooking")
+        val firstManualCook = if (cookArr != null && cookArr.length() > 0) cookArr.optInt(0, -1) else -1
+        var cookerPhase = rice.optString("cookerPhase", "").trim()
+        if (cookerPhase != "cooking" && cookerPhase != "warming" && cookerPhase != "idle") {
+            cookerPhase = when {
+                (cookerStatus.contains("취사") && !cookerStatus.contains("완료")) || firstManualCook >= 0 -> "cooking"
+                cookerStatus.contains("보온") || cookerStatus.contains("완료") -> "warming"
+                else -> "idle"
+            }
+        }
+        val sinceAt = rice.optLong("cookerSince", 0L)
+        var remainMin = if (rice.has("cookerRemainMin")) rice.optInt("cookerRemainMin", -1) else -1
+        if (cookerPhase == "cooking" && remainMin < 0) {
+            remainMin = when {
+                firstManualCook >= 0 -> firstManualCook
+                sinceAt > 0L -> kotlin.math.ceil(((sinceAt + cookMin * 60_000L - System.currentTimeMillis()) / 60_000.0).coerceAtLeast(0.0)).toInt()
+                else -> -1
+            }
+        }
+        var warmMin = if (rice.has("cookerWarmMin")) rice.optInt("cookerWarmMin", -1) else -1
+        if (cookerPhase == "warming" && warmMin < 0) {
+            warmMin = when {
+                sinceAt > 0L -> ((System.currentTimeMillis() - sinceAt) / 60_000L).toInt().coerceAtLeast(0)
+                rawDoneMin >= 0 -> rawDoneMin
+                else -> 0
+            }
+        }
+
         val potsArr = rice.optJSONArray("pots")
-        val potPcts = mutableListOf<Int>()
+        val pots = mutableListOf<PotDraw>()
         if (potsArr != null) {
             for (i in 0 until potsArr.length()) {
-                potPcts += potsArr.optInt(i, 0)
+                pots += PotDraw(pct = potsArr.optInt(i, 0))
             }
         }
-        val lastPotIdx = potPcts.lastIndex
-        val hasRecentDone = started && rawDoneMin in 0..89 && lastPotIdx >= 0 && potPcts[lastPotIdx] >= 95
-
-        val pots = mutableListOf<PotDraw>()
-        potPcts.forEachIndexed { idx, pct ->
-            val isJustDone = hasRecentDone && idx == lastPotIdx
-            pots += PotDraw(pct = if (isJustDone) 100 else pct, justDone = isJustDone)
-        }
-        if (cookerCooking) {
-            pots += PotDraw(pct = 0, cookingMin = -1)
-        }
-        val cookArr = rice.optJSONArray("cooking")
-        if (cookArr != null) {
-            for (i in 0 until cookArr.length()) {
-                pots += PotDraw(pct = 0, cookingMin = cookArr.optInt(i, 0))
-            }
+        if (cookerPhase == "cooking") {
+            pots += PotDraw(pct = 0, cookingMin = remainMin)
         }
 
         return RiceState(
@@ -181,9 +194,9 @@ class RiceWidgetProvider : AppWidgetProvider() {
             potsNow = rice.optDouble("potsNow", 0.0),
             low = rice.optBoolean("low", false),
             say = rice.optString("say", ""),
-            riceDoneAt = doneAt,
-            riceDoneMin = rawDoneMin,
-            hasRecentDone = hasRecentDone,
+            cookerPhase = cookerPhase,
+            cookerRemainMin = remainMin,
+            cookerWarmMin = warmMin,
             pots = pots
         )
     }
@@ -256,21 +269,43 @@ class RiceWidgetProvider : AppWidgetProvider() {
             return views
         }
 
-        val firstCook = state.pots.firstOrNull { it.cookingMin != null }?.cookingMin
+        val isCooking = state.cookerPhase == "cooking"
+        val isWarming = state.cookerPhase == "warming"
+        fun fmtWarm(m: Int): String = if (m >= 60) {
+            val h = m / 60; val r = m % 60
+            if (r > 0) "${h}시간 ${r}분 경과" else "${h}시간 경과"
+        } else "${m}분 경과"
+        fun fmtCook(m: Int): String = when {
+            m > 0 -> "${m}분 남음"
+            m == 0 -> "곧 완료"
+            else -> ""
+        }
 
         if (!state.started) {
             views.setInt(R.id.widget_root, "setBackgroundResource", R.drawable.widget_bg_warn)
             views.setTextColor(R.id.widget_title, Color.parseColor("#64748B"))
-            if (firstCook != null) {
-                views.setViewVisibility(R.id.widget_badge, View.VISIBLE)
-                views.setInt(R.id.widget_badge, "setBackgroundResource", R.drawable.widget_badge_cook)
-                views.setTextViewText(
-                    R.id.widget_badge,
-                    if (firstCook >= 0) (if (compact) "${firstCook}분" else "취사중 ${firstCook}분") else "취사중"
-                )
-                views.setTextColor(R.id.widget_badge, Color.parseColor("#B45309"))
-            } else {
-                views.setViewVisibility(R.id.widget_badge, View.GONE)
+            when {
+                isCooking -> {
+                    views.setViewVisibility(R.id.widget_badge, View.VISIBLE)
+                    views.setInt(R.id.widget_badge, "setBackgroundResource", R.drawable.widget_badge_cook)
+                    val remTxt = fmtCook(state.cookerRemainMin)
+                    views.setTextViewText(
+                        R.id.widget_badge,
+                        if (compact) (if (state.cookerRemainMin >= 0) "${state.cookerRemainMin}분" else "취사중")
+                        else (if (remTxt.isNotEmpty()) "취사중 $remTxt" else "취사중")
+                    )
+                    views.setTextColor(R.id.widget_badge, Color.parseColor("#B45309"))
+                }
+                isWarming -> {
+                    views.setViewVisibility(R.id.widget_badge, View.VISIBLE)
+                    views.setInt(R.id.widget_badge, "setBackgroundResource", R.drawable.widget_badge_done)
+                    views.setTextViewText(
+                        R.id.widget_badge,
+                        if (compact) "보온 ${state.cookerWarmMin}분" else "보온중 ${fmtWarm(state.cookerWarmMin)}"
+                    )
+                    views.setTextColor(R.id.widget_badge, Color.parseColor("#0F766E"))
+                }
+                else -> views.setViewVisibility(R.id.widget_badge, View.GONE)
             }
             views.setTextViewText(R.id.widget_remain, "수량 설정 전")
             views.setTextViewTextSize(R.id.widget_remain, TypedValue.COMPLEX_UNIT_SP, 17f)
@@ -278,8 +313,9 @@ class RiceWidgetProvider : AppWidgetProvider() {
             views.setTextViewText(
                 R.id.widget_sub,
                 when {
-                    firstCook != null && firstCook >= 0 -> "전력 감지 취사중(${firstCook}분 남음)"
-                    firstCook != null -> "전력 감지 취사중 · 수량 맞춤 필요"
+                    isCooking && state.cookerRemainMin >= 0 -> "취사중 ${fmtCook(state.cookerRemainMin)} · 수량 맞춤 필요"
+                    isCooking -> "취사중 · 수량 맞춤 필요"
+                    isWarming -> "보온중 ${fmtWarm(state.cookerWarmMin)} · 수량 맞춤 필요"
                     compact -> "앱에서 수량 맞춤"
                     else -> "앱에서 오늘 밥 수량을 맞춰 주세요"
                 }
@@ -303,9 +339,9 @@ class RiceWidgetProvider : AppWidgetProvider() {
             views.setTextViewTextSize(R.id.widget_remain, TypedValue.COMPLEX_UNIT_SP, remainSp)
             views.setTextColor(R.id.widget_remain, Color.parseColor("#DC2626"))
             val sub = when {
-                firstCook != null && firstCook >= 0 -> "취사중 ${firstCook}분 남음 · $timeStr"
-                firstCook != null -> "전력 감지 취사중 · $timeStr"
-                state.hasRecentDone -> "취사완료 ${state.riceDoneMin}분 · $timeStr"
+                isCooking && state.cookerRemainMin >= 0 -> "취사중 ${fmtCook(state.cookerRemainMin)} · $timeStr"
+                isCooking -> "취사중 · $timeStr"
+                isWarming -> "보온중 ${fmtWarm(state.cookerWarmMin)} · $timeStr"
                 else -> "${"%.1f".format(Locale.US, state.potsNow)}솥 · $timeStr"
             }
             views.setTextViewText(R.id.widget_sub, sub)
@@ -314,19 +350,24 @@ class RiceWidgetProvider : AppWidgetProvider() {
             views.setInt(R.id.widget_root, "setBackgroundResource", R.drawable.widget_bg_normal)
             views.setTextColor(R.id.widget_title, Color.parseColor("#64748B"))
             when {
-                firstCook != null -> {
+                isCooking -> {
                     views.setViewVisibility(R.id.widget_badge, View.VISIBLE)
                     views.setInt(R.id.widget_badge, "setBackgroundResource", R.drawable.widget_badge_cook)
+                    val remTxt = fmtCook(state.cookerRemainMin)
                     views.setTextViewText(
                         R.id.widget_badge,
-                        if (firstCook >= 0) (if (compact) "${firstCook}분" else "취사중 ${firstCook}분 남음") else "취사중"
+                        if (compact) (if (state.cookerRemainMin >= 0) "${state.cookerRemainMin}분" else "취사중")
+                        else (if (remTxt.isNotEmpty()) "취사중 $remTxt" else "취사중")
                     )
                     views.setTextColor(R.id.widget_badge, Color.parseColor("#B45309"))
                 }
-                state.hasRecentDone -> {
+                isWarming -> {
                     views.setViewVisibility(R.id.widget_badge, View.VISIBLE)
                     views.setInt(R.id.widget_badge, "setBackgroundResource", R.drawable.widget_badge_done)
-                    views.setTextViewText(R.id.widget_badge, if (compact) "완료 ${state.riceDoneMin}분" else "취사완료 ${state.riceDoneMin}분")
+                    views.setTextViewText(
+                        R.id.widget_badge,
+                        if (compact) "보온 ${state.cookerWarmMin}분" else "보온중 ${fmtWarm(state.cookerWarmMin)}"
+                    )
                     views.setTextColor(R.id.widget_badge, Color.parseColor("#0F766E"))
                 }
                 else -> {
@@ -337,14 +378,13 @@ class RiceWidgetProvider : AppWidgetProvider() {
             views.setTextViewTextSize(R.id.widget_remain, TypedValue.COMPLEX_UNIT_SP, remainSp)
             views.setTextColor(R.id.widget_remain, Color.parseColor("#0F172A"))
             val sub = when {
-                state.hasRecentDone && state.riceDoneMin < 15 -> "밥 저어주세요(${state.riceDoneMin}분) · $timeStr"
-                state.hasRecentDone -> "취사완료 ${state.riceDoneMin}분 지남 · $timeStr"
+                isWarming -> "보온중 ${fmtWarm(state.cookerWarmMin)} · $timeStr"
                 else -> "${"%.1f".format(Locale.US, state.potsNow)}솥 · $timeStr"
             }
             views.setTextViewText(R.id.widget_sub, sub)
             views.setTextColor(
                 R.id.widget_sub,
-                if (state.hasRecentDone && state.riceDoneMin < 15) Color.parseColor("#0F766E") else Color.parseColor("#64748B")
+                if (isWarming) Color.parseColor("#0F766E") else Color.parseColor("#64748B")
             )
         }
 
@@ -400,7 +440,7 @@ class RiceWidgetProvider : AppWidgetProvider() {
         var x = 2 * d
         pots.forEachIndexed { idx, p ->
             val cook = p.cookingMin != null
-            val active = (idx == 0 || p.justDone) && !cook
+            val active = idx == 0 && !cook
             val body = RectF(x + 1.5f * d, topPad + 2.5f * d, x + potW - 1.5f * d, topPad + potH)
             val corner = 8 * d
 

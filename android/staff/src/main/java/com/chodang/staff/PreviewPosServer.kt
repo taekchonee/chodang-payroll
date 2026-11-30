@@ -469,6 +469,16 @@ object PreviewPosServer {
         val remainBowls = ricePots.sum()
         val cookingMins = riceCooking.map { kotlin.math.ceil(((it - now) / 60_000.0).coerceAtLeast(1.0)).toInt() }
         val doneMin = if (riceDoneAt > 0L && now >= riceDoneAt) ((now - riceDoneAt) / 60_000L).toInt() else -1
+        val cookerPhase = when {
+            cookingMins.isNotEmpty() -> "cooking"
+            doneMin >= 0 -> "warming"
+            else -> "idle"
+        }
+        val cookerStatus = when (cookerPhase) {
+            "cooking" -> "취사중"
+            "warming" -> "보온중"
+            else -> "대기중"
+        }
         val riceObj = JSONObject()
             .put("key", "rice")
             .put("kind", "rice")
@@ -482,6 +492,12 @@ object PreviewPosServer {
             .put("weekend", false)
             .put("avgBowls", 68)
             .put("avgPots", 4.0)
+            .put("cookerPhase", cookerPhase)
+            .put("cookerStatus", cookerStatus)
+            .put("cookerCooking", cookerPhase == "cooking")
+            .put("cookerSince", if (cookerPhase == "warming") riceDoneAt else 0L)
+            .put("cookerRemainMin", if (cookerPhase == "cooking") cookingMins.first() else -1)
+            .put("cookerWarmMin", if (cookerPhase == "warming") doneMin else -1)
             .put("remain", remainBowls.roundToInt())
             .put("potsNow", (remainBowls / perPot * 10.0).roundToInt() / 10.0)
             .put("pots", JSONArray(ricePots.map { (it / perPot * 100.0).roundToInt().coerceIn(0, 100) }))

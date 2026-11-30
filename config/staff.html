@@ -1513,44 +1513,62 @@ input[type=range]{
     const pots = o.pots || [];
     const cooking = Array.isArray(o.cooking) ? o.cooking : [];
     const cookerStatus = String(o.cookerStatus || '').trim();
-    const cookerCooking = !!o.cookerCooking || (cookerStatus.includes('취사') && !cookerStatus.includes('완료'));
-    const hasCooking = cooking.length > 0 || cookerCooking;
     const doneAt = Number(o.riceDoneAt) || 0;
     const rawDoneMin = doneAt > 0
       ? Math.max(0, Math.floor((Date.now() - doneAt) / 60000))
       : (typeof o.riceDoneMin === 'number' ? o.riceDoneMin : -1);
-    const lastPotIdx = pots.length - 1;
-    const hasRecentDone = started && rawDoneMin >= 0 && rawDoneMin < 90 && lastPotIdx >= 0 && Number(pots[lastPotIdx]) >= 95;
+
+    let cookerPhase = String(o.cookerPhase || '').trim();
+    if (cookerPhase !== 'cooking' && cookerPhase !== 'warming' && cookerPhase !== 'idle') {
+      if ((cookerStatus.includes('취사') && !cookerStatus.includes('완료')) || cooking.length > 0) {
+        cookerPhase = 'cooking';
+      } else if (cookerStatus.includes('보온') || cookerStatus.includes('완료')) {
+        cookerPhase = 'warming';
+      } else {
+        cookerPhase = 'idle';
+      }
+    }
+    const sinceAt = Number(o.cookerSince) || 0;
+    let remainMin = typeof o.cookerRemainMin === 'number' ? o.cookerRemainMin : -1;
+    if (cookerPhase === 'cooking' && remainMin < 0) {
+      if (cooking.length > 0) remainMin = Number(cooking[0]);
+      else if (sinceAt > 0) remainMin = Math.max(0, Math.ceil((sinceAt + cookMin * 60000 - Date.now()) / 60000));
+    }
+    let warmMin = typeof o.cookerWarmMin === 'number' ? o.cookerWarmMin : -1;
+    if (cookerPhase === 'warming' && warmMin < 0) {
+      if (sinceAt > 0) warmMin = Math.max(0, Math.floor((Date.now() - sinceAt) / 60000));
+      else if (rawDoneMin >= 0) warmMin = rawDoneMin;
+      else warmMin = 0;
+    }
+    const fmtWarm = (m) => m >= 60
+      ? `${Math.floor(m / 60)}시간${m % 60 ? ` ${m % 60}분` : ''} 경과`
+      : `${m}분 경과`;
+    const fmtCook = (m) => (m >= 0 ? (m > 0 ? `${m}분 남음` : '곧 완료') : '');
+    const hasCooking = cookerPhase === 'cooking';
+    const isWarming = cookerPhase === 'warming';
 
     const cookItems = [];
-    if (cookerCooking) {
+    if (hasCooking) {
+      const remTxt = fmtCook(remainMin);
       cookItems.push({
         type: 'cook',
         pct: 0,
-        label: `전력 · ${cookerStatus || '취사중'}`,
+        label: remTxt ? `취사중 · ${remTxt}` : '취사중',
         now: false,
         idx: -1,
-        extra: '실시간'
+        extra: remainMin >= 0 ? `${remainMin}분` : '취사'
       });
     }
-    cooking.forEach((m) => {
-      cookItems.push({
-        type: 'cook',
-        pct: 0,
-        label: `수동(${m}분 남음)`,
-        now: false,
-        idx: -1,
-        extra: `${m}분`
-      });
-    });
 
     const list = started
       ? [
-          ...pots.map((pct, i) => {
-            const isJustDone = hasRecentDone && i === lastPotIdx;
-            const lbl = isJustDone ? `취사완료(${rawDoneMin}분 지남)` : (i === 0 ? '지금' : `${i + 1}솥`);
-            return { type: 'pot', pct: isJustDone ? 100 : pct, label: lbl, now: i === 0 || isJustDone, idx: i };
-          }),
+          ...pots.map((pct, i) => ({
+            type: 'pot',
+            pct,
+            label: i === 0 ? '지금' : `${i + 1}솥`,
+            now: i === 0,
+            idx: i
+          })),
           ...cookItems
         ]
       : [
@@ -1585,29 +1603,20 @@ input[type=range]{
     });
     card.appendChild(vWrap);
 
-    if (cookerStatus || cooking.length || hasRecentDone) {
+    // 3단계 실시간 전력 상태 (취사중: N분 남음 / 보온중: n분 경과 / 대기중: 별도 표기 없음)
+    if (hasCooking || isWarming) {
       const pills = document.createElement('div');
       pills.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-top:10px';
-      if (cookerStatus) {
-        const sp = document.createElement('span');
-        sp.className = cookerCooking ? 'badge badge-warn-soft' : 'badge badge-subtle';
-        sp.textContent = `전력 상태 · ${cookerStatus}`;
-        pills.appendChild(sp);
-      }
-      if (cooking.length) {
-        cooking.forEach((m) => {
-          const sp = document.createElement('span');
-          sp.className = 'badge badge-warn-soft';
-          sp.textContent = `수동 타이머(${m}분 남음)`;
-          pills.appendChild(sp);
-        });
-      }
-      if (hasRecentDone) {
-        const sp = document.createElement('span');
+      const sp = document.createElement('span');
+      if (hasCooking) {
+        const remTxt = fmtCook(remainMin);
+        sp.className = 'badge badge-warn-soft';
+        sp.textContent = remTxt ? `취사중 · ${remTxt}` : '취사중';
+      } else {
         sp.className = 'badge badge-primary';
-        sp.textContent = `취사완료(${rawDoneMin}분 지남)`;
-        pills.appendChild(sp);
+        sp.textContent = `보온중 · ${fmtWarm(warmMin)}`;
       }
+      pills.appendChild(sp);
       card.appendChild(pills);
     }
 
@@ -1674,7 +1683,7 @@ input[type=range]{
     const cookMin = Number(o.cookMin) || 40;
     const cookingLen = (o.cooking || []).length;
     const cookerStatus = String(o.cookerStatus || '').trim();
-    const cookerCooking = !!o.cookerCooking || (cookerStatus.includes('취사') && !cookerStatus.includes('완료'));
+    const cookerCooking = o.cookerPhase === 'cooking' || !!o.cookerCooking || (cookerStatus.includes('취사') && !cookerStatus.includes('완료'));
     let want = o.started ? Math.round((Number(o.potsNow) || 0) * 10) / 10 : 2.0;
 
     openSheet('공기밥 수량 맞추기', '실제 남은 밥솥 수에 맞춰 주세요 (0.1솥 단위)', (box, close) => {
@@ -1785,10 +1794,14 @@ input[type=range]{
       if (!r || !r.ok) return toast('실패했습니다. 다시 눌러 주세요');
       const riceItem = (r.items || []).find((x) => x.kind === 'rice' || x.key === 'rice');
       if (riceItem && typeof riceItem.cookerStatus !== 'string' && state.lastDashCooker) {
-        const dc = path.includes('rice_done') ? '보온' : state.lastDashCooker;
+        const dc = path.includes('rice_done') ? '보온중' : state.lastDashCooker;
         state.lastDashCooker = dc;
         riceItem.cookerStatus = dc;
         riceItem.cookerCooking = dc.includes('취사') && !dc.includes('완료');
+        if (path.includes('rice_done')) {
+          riceItem.cookerPhase = 'warming';
+          riceItem.cookerWarmMin = 0;
+        }
       }
       state.soupSig = '';
       renderSoupList(r, true);

@@ -277,11 +277,11 @@ class KdsServer(
                 send(sock, 200, "application/json; charset=utf-8", todos.setNotice(q("text").orEmpty()).toByteArray())
             method == "POST" && path == "/api/dash" -> {
                 q("tofu")?.trim()?.let { if (it.isNotEmpty()) dashTofuTemp = it }
-                q("cooker")?.trim()?.let {
-                    if (it.isNotEmpty()) {
-                        dashCookerStatus = it
-                        soup.updateCookerStatus(it)
-                    }
+                val cookerQ = q("cooker")?.trim().orEmpty()
+                val powerQ = q("power")?.trim()?.toDoubleOrNull()
+                if (cookerQ.isNotEmpty() || powerQ != null) {
+                    val resolved = soup.updateCookerStatus(cookerQ, powerQ)
+                    if (resolved.isNotEmpty()) dashCookerStatus = resolved
                 }
                 send(sock, 200, "application/json", "{\"ok\":true}".toByteArray())
             }
