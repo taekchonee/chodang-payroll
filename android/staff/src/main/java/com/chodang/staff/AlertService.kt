@@ -242,9 +242,11 @@ class AlertService : Service() {
                     true
                 }
                 prepare()
+                start()
                 val speed = prefs.rate.coerceIn(0.5f, 2.0f)
-                runCatching { playbackParams = playbackParams.setSpeed(speed) }
-                if (!isPlaying) start()
+                if (kotlin.math.abs(speed - 1.0f) >= 0.05f) {
+                    runCatching { playbackParams = playbackParams.setSpeed(speed) }
+                }
             }
             mediaPlayer = mp
             true
@@ -479,7 +481,9 @@ class AlertService : Service() {
                     } else {
                         for (i in 0 until items.length()) {
                             val item = items.getJSONObject(i)
-                            if (item.optString("target") == "owner" && !prefs.ownerMode) continue
+                            val target = item.optString("target", "all")
+                            if (target == "mini") continue
+                            if (target == "owner" && !prefs.ownerMode) continue
                             val txt = item.getString("text")
                             speak(txt)
                             sendLog("방송 읽음: $txt")

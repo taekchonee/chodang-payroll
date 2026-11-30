@@ -309,8 +309,12 @@ class KdsServer(
                 val t = q("text")?.trim().orEmpty().take(200)
                 val to = q("to") ?: "both"   // both / mini / phones / owner
                 if (t.isNotEmpty()) {
-                    if (to == "owner") announcer.say(t, mini = false, phones = true, target = "owner")
-                    else announcer.say(t, mini = to != "phones", phones = to != "mini", target = "all")
+                    when (to) {
+                        "owner" -> announcer.say(t, mini = false, phones = true, target = "owner")
+                        "phones" -> announcer.say(t, mini = false, phones = true, target = "phones")
+                        "mini" -> announcer.say(t, mini = true, phones = false, target = "mini")
+                        else -> announcer.say(t, mini = true, phones = true, target = "all")
+                    }
                 }
                 send(sock, 200, "application/json", "{\"ok\":${t.isNotEmpty()}}".toByteArray())
             }

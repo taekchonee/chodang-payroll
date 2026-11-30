@@ -2,8 +2,12 @@ package com.chodang.kds
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioTrack
 import android.media.MediaPlayer
+import android.os.Build
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -16,7 +20,9 @@ import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
+import kotlin.math.abs
 
 /**
  * 주방 태블릿(KDS) 직통 TTS 수신·재생기.
@@ -30,8 +36,18 @@ class KdsAnnouncer(private val ctx: Context, private val port: Int = 8080) {
     @Volatile private var currentHost: String? = null
     @Volatile private var speechRate: Float = 1.2f
     private val queue = LinkedBlockingQueue<String>()
-    private var tts: TextToSpeech? = null
+    private val ttsLock = Any()
+    @Volatile private var tts: TextToSpeech? = null
     @Volatile private var ttsReady = false
+    @Volatile private var ttsInitLatch = CountDownLatch(1)
+    @Volatile private var lastSpokeAt = 0L
+    @Volatile private var loggedServerTtsUnavailable = false
+
+    private val audioManager by lazy { ctx.applicationContext.getSystemService(AudioManager::class.java) }
+    private val mediaAttrs = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
 
     fun start(host: String) {
         currentHost = host
@@ -45,19 +61,43 @@ class KdsAnnouncer(private val ctx: Context, private val port: Int = 8080) {
     fun stop() {
         running = false
         queue.clear()
-        runCatching { tts?.stop(); tts?.shutdown() }
-        tts = null
-        ttsReady = false
+        synchronized(ttsLock) {
+            runCatching { tts?.stop(); tts?.shutdown() }
+            tts = null
+            ttsReady = false
+        }
     }
 
     private fun initTts() {
-        runCatching {
-            tts = TextToSpeech(ctx.applicationContext) { status ->
-                if (status == TextToSpeech.SUCCESS) {
-                    tts?.language = Locale.KOREAN
-                    tts?.setSpeechRate(speechRate)
-                    ttsReady = true
+        synchronized(ttsLock) {
+            runCatching { tts?.stop(); tts?.shutdown() }
+            tts = null
+            ttsReady = false
+            val latch = CountDownLatch(1)
+            ttsInitLatch = latch
+            runCatching {
+                var engineRef: TextToSpeech? = null
+                engineRef = TextToSpeech(ctx.applicationContext) { status ->
+                    if (status == TextToSpeech.SUCCESS) {
+                        val e = engineRef ?: tts
+                        val langRc = runCatching { e?.setLanguage(Locale.KOREAN) }.getOrNull()
+                        runCatching { e?.setAudioAttributes(mediaAttrs) }
+                        runCatching { e?.setSpeechRate(speechRate.coerceIn(0.5f, 2.0f)) }
+                        ttsReady = true
+                        val vol = runCatching {
+                            "${audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)}/${audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)}"
+                        }.getOrDefault("?")
+                        sendLog("내장 TTS 준비 완료 (lang=$langRc, 미디어음량=$vol)")
+                    } else {
+                        ttsReady = false
+                        sendLog("내장 TTS 초기화 실패 (status=$status)")
+                    }
+                    latch.countDown()
                 }
+                tts = engineRef
+            }.onFailure {
+                sendLog("내장 TTS 생성 예외: ${it.message}")
+                latch.countDown()
             }
         }
     }
@@ -89,7 +129,8 @@ class KdsAnnouncer(private val ctx: Context, private val port: Int = 8080) {
                     if (lastId >= 0 && arr != null) {
                         for (i in 0 until arr.length()) {
                             val item = arr.optJSONObject(i) ?: continue
-                            if (item.optString("target") == "owner") continue
+                            val target = item.optString("target", "all")
+                            if (target == "owner" || target == "phones") continue
                             val text = item.optString("text").trim()
                             if (text.isNotEmpty() && queue.size < 10) {
                                 queue.offer(text)
@@ -110,8 +151,75 @@ class KdsAnnouncer(private val ctx: Context, private val port: Int = 8080) {
     private fun playLoop() {
         while (running) {
             val text = try { queue.poll(1, TimeUnit.SECONDS) } catch (_: Exception) { null } ?: continue
-            val played = playViaServerTts(text)
-            if (!played) playViaLocalTts(text)
+            val focusReq = requestFocus()
+            try {
+                // 블루투스 스피커(홈미니) 절전 깨우기: 마지막 재생 후 5초 이상 지났으면 미세 무음 펄스 0.28초 선행
+                if (System.currentTimeMillis() - lastSpokeAt > 5_000L) {
+                    wakeBluetoothStream()
+                }
+                val played = playViaServerTts(text)
+                if (!played) {
+                    playViaLocalTts(text)
+                }
+                lastSpokeAt = System.currentTimeMillis()
+            } finally {
+                abandonFocus(focusReq)
+            }
+        }
+    }
+
+    private fun requestFocus(): AudioFocusRequest? {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= 26) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(mediaAttrs)
+                    .build()
+                audioManager.requestAudioFocus(req)
+                req
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                null
+            }
+        }.getOrNull()
+    }
+
+    private fun abandonFocus(req: AudioFocusRequest?) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 26) {
+                req?.let { audioManager.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.abandonAudioFocus(null)
+            }
+        }
+    }
+
+    /** 블루투스 A2DP 스피커 절전 해제용 극미세 신호 (0.28초, 청감상 무음) */
+    private fun wakeBluetoothStream() {
+        runCatching {
+            val sampleRate = 22050
+            val count = (sampleRate * 0.28).toInt()
+            val pcm = ShortArray(count) { i ->
+                (Math.sin(2.0 * Math.PI * 200.0 * i / sampleRate) * 0.002 * Short.MAX_VALUE).toInt().toShort()
+            }
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(mediaAttrs)
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(sampleRate)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .setBufferSizeInBytes(pcm.size * 2)
+                .build()
+            track.write(pcm, 0, pcm.size)
+            track.play()
+            Thread.sleep(280)
+            runCatching { track.stop() }
+            runCatching { track.release() }
         }
     }
 
@@ -122,60 +230,137 @@ class KdsAnnouncer(private val ctx: Context, private val port: Int = 8080) {
             val q = URLEncoder.encode(text, "UTF-8")
             val url = URL("http://$h:$port/api/tts?voice=F3&text=$q")
             val conn = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 3000
-                readTimeout = 8000
+                connectTimeout = 2500
+                readTimeout = 6000
             }
-            if (conn.responseCode != 200) {
+            val code = conn.responseCode
+            if (code != 200) {
                 conn.disconnect()
+                if (!loggedServerTtsUnavailable) {
+                    loggedServerTtsUnavailable = true
+                    sendLog("서버 TTS 응답 $code → 내장 TTS로 전환")
+                }
                 return false
             }
+            loggedServerTtsUnavailable = false
             tmpFile = File.createTempFile("kds_tts_", ".wav", ctx.cacheDir)
             conn.inputStream.use { inp -> tmpFile.outputStream().use { out -> inp.copyTo(out) } }
             conn.disconnect()
             if (tmpFile.length() < 100) return false
 
-            val latch = CountDownLatch(1)
-            val mp = MediaPlayer().apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                setDataSource(tmpFile.absolutePath)
-                setOnCompletionListener { latch.countDown() }
-                setOnErrorListener { _, _, _ -> latch.countDown(); true }
-                prepare()
-                val rate = speechRate.coerceIn(0.5f, 2.0f)
-                runCatching { playbackParams = playbackParams.setSpeed(rate) }
-                if (!isPlaying) start()
+            val rate = speechRate.coerceIn(0.5f, 2.0f)
+            val useSpeed = abs(rate - 1.0f) >= 0.05f
+            if (playMediaFile(tmpFile, rate, useSpeed)) {
+                return true
             }
-            latch.await(20, TimeUnit.SECONDS)
-            runCatching { mp.release() }
-            true
-        } catch (_: Exception) {
+            // 일부 태블릿은 WAV 배속(playbackParams)을 지원하지 않아 오류 발생 → 1.0x로 1회 재시도
+            if (useSpeed) {
+                sendLog("서버 TTS 배속 재생 실패 → 1.0x 재시도")
+                if (playMediaFile(tmpFile, 1.0f, false)) {
+                    return true
+                }
+            }
+            false
+        } catch (e: Exception) {
+            sendLog("서버 TTS 예외(${e.message}) → 내장 TTS 폴백")
             false
         } finally {
             runCatching { tmpFile?.delete() }
         }
     }
 
+    private fun playMediaFile(file: File, rate: Float, applySpeed: Boolean): Boolean {
+        val latch = CountDownLatch(1)
+        val completed = AtomicBoolean(false)
+        val failed = AtomicBoolean(false)
+        var mp: MediaPlayer? = null
+        return try {
+            mp = MediaPlayer().apply {
+                setAudioAttributes(mediaAttrs)
+                setDataSource(file.absolutePath)
+                setOnCompletionListener {
+                    completed.set(true)
+                    latch.countDown()
+                }
+                setOnErrorListener { _, what, extra ->
+                    failed.set(true)
+                    sendLog("MediaPlayer 오류 (what=$what, extra=$extra)")
+                    latch.countDown()
+                    true
+                }
+                prepare()
+                start()
+                if (applySpeed) {
+                    runCatching { playbackParams = playbackParams.setSpeed(rate) }
+                }
+            }
+            latch.await(20, TimeUnit.SECONDS)
+            completed.get() && !failed.get()
+        } catch (e: Exception) {
+            sendLog("MediaPlayer 예외: ${e.message}")
+            false
+        } finally {
+            runCatching { mp?.stop() }
+            runCatching { mp?.release() }
+        }
+    }
+
     private fun playViaLocalTts(text: String) {
+        if (!ttsReady || tts == null) {
+            initTts()
+            runCatching { ttsInitLatch.await(2500, TimeUnit.MILLISECONDS) }
+        }
         val engine = tts
-        if (!ttsReady || engine == null) return
+        if (!ttsReady || engine == null) {
+            sendLog("내장 TTS 재생 불가(초기화 안됨): $text")
+            return
+        }
         val latch = CountDownLatch(1)
         val uttId = "kds_${System.currentTimeMillis()}"
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String?) {}
             override fun onDone(id: String?) { if (id == uttId) latch.countDown() }
             @Deprecated("Deprecated in Java")
-            override fun onError(id: String?) { if (id == uttId) latch.countDown() }
+            override fun onError(id: String?) {
+                if (id == uttId) {
+                    sendLog("내장 TTS 재생 오류")
+                    latch.countDown()
+                }
+            }
+            override fun onError(id: String?, errorCode: Int) {
+                if (id == uttId) {
+                    sendLog("내장 TTS 재생 오류(code=$errorCode)")
+                    latch.countDown()
+                }
+            }
         })
         val params = Bundle().apply {
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
         }
+        runCatching { engine.setAudioAttributes(mediaAttrs) }
         engine.setSpeechRate(speechRate.coerceIn(0.5f, 2.0f))
-        engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, uttId)
+        val rc = engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, uttId)
+        if (rc != TextToSpeech.SUCCESS) {
+            sendLog("내장 TTS speak 실패(rc=$rc) → 재초기화")
+            initTts()
+            return
+        }
         latch.await(15, TimeUnit.SECONDS)
+    }
+
+    private fun sendLog(msg: String) {
+        val h = currentHost ?: return
+        thread(isDaemon = true) {
+            runCatching {
+                val q = URLEncoder.encode(msg, "UTF-8")
+                (URL("http://$h:$port/api/log?app=kds&msg=$q").openConnection() as HttpURLConnection).run {
+                    requestMethod = "POST"
+                    connectTimeout = 1000
+                    readTimeout = 1500
+                    responseCode
+                    disconnect()
+                }
+            }
+        }
     }
 }

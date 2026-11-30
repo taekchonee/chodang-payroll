@@ -77,21 +77,37 @@ class Announcer(context: Context) {
         phones.values.count { now - it < 90_000 }
     }
 
-    /** 문장 그대로 방송: phones=직원 폰, mini=홈미니(홈어시스턴트, 켜져 있을 때), target=all|owner */
+    /** 문장 그대로 방송: phones=직원 폰, mini=홈미니(KDS 태블릿 BT + HA 웹훅), target=all|mini|phones|owner */
     fun say(text: String, mini: Boolean = true, phones: Boolean = true, target: String = "all") {
-        if (phones) synchronized(lock) {
+        val effectiveTarget = when {
+            target == "owner" -> "owner"
+            mini && phones -> "all"
+            mini && !phones -> "mini"
+            !mini && phones -> "phones"
+            else -> target
+        }
+        if (phones || mini) synchronized(lock) {
             seq++
-            log.addLast(LogEntry(seq, text, target))
+            log.addLast(LogEntry(seq, text, effectiveTarget))
             while (log.size > 50) log.removeFirst()
             lock.notifyAll()
         }
-        if (!mini || !enabled) { Diag.add("주방 방송(${if (target == "owner") "사장님만" else "폰만"}): \"$text\""); return }
-        val target = url
+        if (!mini || !enabled) {
+            val label = when (effectiveTarget) {
+                "owner" -> "사장님만"
+                "mini" -> "홈미니만(KDS)"
+                "phones" -> "폰만"
+                else -> "전체(KDS·폰)"
+            }
+            Diag.add("주방 방송($label): \"$text\"")
+            return
+        }
+        val webhookUrl = url
         net.execute {
             var r = ""
             for (attempt in 1..3) {
                 r = try {
-                    (URL(target).openConnection() as HttpURLConnection).run {
+                    (URL(webhookUrl).openConnection() as HttpURLConnection).run {
                         requestMethod = "POST"; connectTimeout = 4000; readTimeout = 6000; doOutput = true
                         setRequestProperty("Content-Type", "application/json; charset=utf-8")
                         outputStream.use { it.write(JSONObject().put("message", text).toString().toByteArray()) }
