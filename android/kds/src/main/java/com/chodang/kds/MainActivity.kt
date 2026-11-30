@@ -47,10 +47,18 @@ class MainActivity : Activity() {
     private lateinit var msgSub: TextView
     private lateinit var msgHint: TextView
     private lateinit var banner: LinearLayout
+    private lateinit var btBanner: LinearLayout
+    private lateinit var btBannerText: TextView
     private lateinit var upd: LinearLayout
     private lateinit var updText: TextView
     private val updater by lazy { Updater(this, "kitchen.apk") }
     private val announcer by lazy { KdsAnnouncer(this, port) }
+    private val btGuard by lazy {
+        BluetoothAudioGuard(this, port, { host }) { show, text ->
+            btBannerText.text = text.ifEmpty { "매장 홈미니 블루투스 연결 끊김 · 터치해 재연결" }
+            btBanner.visibility = if (show) View.VISIBLE else View.GONE
+        }
+    }
     private val updateCheck = object : Runnable {
         override fun run() {
             updater.check { latest, cur -> upd.visibility = if (latest != null && latest > cur) View.VISIBLE else View.GONE }
@@ -226,6 +234,31 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
 
+        // Bluetooth Home Mini disconnected warning banner (tap to reconnect)
+        btBannerText = TextView(this).apply {
+            text = "매장 홈미니 블루투스 연결 끊김 · 터치해 재연결"
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        btBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundRect(Color.parseColor("#EBD97706"), 999, Color.parseColor("#88FDE68A"), 1)
+            elevation = dp(8).toFloat()
+            setPadding(dp(16), dp(9), dp(18), dp(9))
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_alert_circle)
+                imageTintList = ColorStateList.valueOf(Color.WHITE)
+            }, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(8) })
+            addView(btBannerText)
+            visibility = View.GONE
+            setOnClickListener {
+                btBannerText.text = "매장 홈미니 블루투스 재연결 시도 중…"
+                btGuard.connectHomeMini("수동 재연결")
+            }
+        }
+
         // Floating update toast chip
         updText = TextView(this).apply {
             text = "새 버전 업데이트"
@@ -259,6 +292,8 @@ class MainActivity : Activity() {
             addView(loadingOverlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             addView(banner, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(12) })
+            addView(btBanner, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(58) })
             addView(upd, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(20), dp(86)) })
         })
@@ -266,6 +301,16 @@ class MainActivity : Activity() {
         host = prefs.getString("host", null)
         if (host != null) open(host!!) else find()
         handler.postDelayed(watchdog, 20_000)
+        if (android.os.Build.VERSION.SDK_INT >= 31 && !btGuard.hasBtPermission()) {
+            requestPermissions(arrayOf(android.Manifest.permission.BLUETOOTH_CONNECT), 101)
+        } else {
+            btGuard.start()
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 101 && btGuard.hasBtPermission()) btGuard.start()
     }
 
     override fun onResume() {
@@ -277,7 +322,7 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {}
 
-    override fun onDestroy() { announcer.stop(); handler.removeCallbacksAndMessages(null); super.onDestroy() }
+    override fun onDestroy() { btGuard.stop(); announcer.stop(); handler.removeCallbacksAndMessages(null); super.onDestroy() }
 
     private fun showSearchingState() {
         loadingOverlay.visibility = View.VISIBLE
