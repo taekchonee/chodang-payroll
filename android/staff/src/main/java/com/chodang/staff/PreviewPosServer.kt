@@ -60,6 +60,7 @@ object PreviewPosServer {
     private val soups = linkedMapOf<String, SoupState>()
     private val ricePots = mutableListOf<Double>()
     private val riceCooking = mutableListOf<Long>()
+    private var riceDoneAt = 0L
     private val todos = mutableListOf<TodoItem>()
     private val undoSnapshots = mutableMapOf<String, () -> Unit>()
 
@@ -154,11 +155,12 @@ object PreviewPosServer {
                 Vat("1/2", 13.8, 5.8, 0)
             )
         )
-        // 공기밥: 1.6솥 남음 (지금 솥 55% + 100%) + 1솥 취사 중(24분 뒤 완료)
+        // 공기밥: 1.6솥 남음 (지금 솥 55% + 방금 취사완료 100% 3분 지남) + 1솥 취사 중(24분 남음)
         ricePots.clear()
         ricePots += listOf(9.4, 17.0)
         riceCooking.clear()
         riceCooking += (now + 24 * 60_000L)
+        riceDoneAt = now - 3 * 60_000L
 
         todos.clear()
         todos += listOf(
@@ -200,7 +202,7 @@ object PreviewPosServer {
             }
             method == "POST" && path == "/api/notice" -> {
                 synchronized(lock) {
-                    noticeText = q("text").orEmpty().trim().take(120)
+                    noticeText = q("text").orEmpty().trim().take(300)
                     noticeUpdatedAt = System.currentTimeMillis()
                 }
                 send(s, 200, "application/json; charset=utf-8", noticeJson().toByteArray())
@@ -264,12 +266,15 @@ object PreviewPosServer {
                     else {
                         val prevPots = ricePots.toList()
                         val prevCook = riceCooking.toList()
+                        val prevDone = riceDoneAt
                         undoSnapshots["rice"] = {
                             ricePots.clear(); ricePots.addAll(prevPots)
                             riceCooking.clear(); riceCooking.addAll(prevCook)
+                            riceDoneAt = prevDone
                         }
                         riceCooking.removeAt(0)
                         ricePots.add(17.0)
+                        riceDoneAt = System.currentTimeMillis()
                         true
                     }
                 }
@@ -463,6 +468,7 @@ object PreviewPosServer {
         val perPot = 17
         val remainBowls = ricePots.sum()
         val cookingMins = riceCooking.map { kotlin.math.ceil(((it - now) / 60_000.0).coerceAtLeast(1.0)).toInt() }
+        val doneMin = if (riceDoneAt > 0L && now >= riceDoneAt) ((now - riceDoneAt) / 60_000L).toInt() else -1
         val riceObj = JSONObject()
             .put("key", "rice")
             .put("kind", "rice")
@@ -480,6 +486,8 @@ object PreviewPosServer {
             .put("potsNow", (remainBowls / perPot * 10.0).roundToInt() / 10.0)
             .put("pots", JSONArray(ricePots.map { (it / perPot * 100.0).roundToInt().coerceIn(0, 100) }))
             .put("cooking", JSONArray(cookingMins))
+            .put("riceDoneAt", riceDoneAt)
+            .put("riceDoneMin", doneMin)
             .put("toClose", 38)
             .put("runOut", if (remainBowls < 14) 28 else 55)
             .put("low", remainBowls < 14 && riceCooking.isEmpty())
@@ -519,11 +527,13 @@ object PreviewPosServer {
             "history" -> JSONObject().put("ok", true).put(
                 "values",
                 JSONArray()
-                    .put(JSONArray().put("날짜").put("품목").put("수량"))
-                    .put(JSONArray().put("2026-11-28").put("표고 1박스").put("1"))
-                    .put(JSONArray().put("2026-11-28").put("바지락살 2kg").put("2"))
-                    .put(JSONArray().put("2026-11-29").put("대파 2단").put("2"))
-                    .put(JSONArray().put("2026-11-29").put("곱슬이콩나물 2봉").put("2"))
+                    .put(JSONArray().put("날짜").put("품목"))
+                    .put(JSONArray().put("2026-11-10").put("표고 1박스, 바지락살 2kg, 대파 2단, 판두부 3판, 백오이 1봉, 국산 양파 1망, 곱슬이콩나물 2봉, 참기름 1통"))
+                    .put(JSONArray().put("2026-11-15").put("표고 1박스, 바지락살 2kg, 대파 2단, 판두부 3판, 백오이 1봉, 국산 양파 1망, 곱슬이콩나물 2봉, 참기름 1통"))
+                    .put(JSONArray().put("2026-11-20").put("표고 1박스, 바지락살 2kg, 대파 2단, 판두부 3판, 백오이 1봉, 국산 양파 1망, 곱슬이콩나물 2봉, 참기름 1통"))
+                    .put(JSONArray().put("2026-11-25").put("표고 1박스, 바지락살 2kg, 대파 2단, 판두부 3판, 곱슬이콩나물 2봉, 생새우살 91/110 1박스"))
+                    .put(JSONArray().put("2026-11-28").put("표고 1박스, 바지락살 2kg, 대파 2단, 생새우살 91/110 1박스"))
+                    .put(JSONArray().put("2026-11-29").put("판두부 3판, 생새우살 91/110 1박스"))
             )
             else -> JSONObject().put("ok", true)
         }

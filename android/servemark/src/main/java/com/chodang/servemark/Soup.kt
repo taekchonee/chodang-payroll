@@ -40,6 +40,8 @@ class Soup(context: Context) {
     companion object {
         const val RICE = "rice"
         const val UNDO_MS = 15_000L
+        const val RICE_DONE_SAY = "취사가 완료되었습니다. 밥을 저어주세요"
+        const val RICE_STIR_DELAY_MS = 5L * 60_000L
         /** 1/4 바트 : 1/2 바트 = 1 : 1.5 → 1배치의 0.4 / 0.6 */
         val VATS = listOf("1/4" to 0.4, "1/2" to 0.6)
     }
@@ -65,7 +67,8 @@ class Soup(context: Context) {
         val t = today(now)
         if (prefs.getString("rice_day", "") != t) {
             prefs.edit().putString("rice_day", t).putFloat("rice_used", 0f).putLong("rice_start", now)
-                .putBoolean("alerted_rice", false).apply()
+                .putBoolean("alerted_rice", false)
+                .putLong("rice_done_at", 0L).putBoolean("rice_stir_reminded", false).apply()
         }
     }
 
@@ -184,7 +187,7 @@ class Soup(context: Context) {
     // ---------------- 버튼 ----------------
 
     private fun snapshot(key: String) {
-        val names = if (key == RICE) listOf("rice_day", "rice_used", "rice_cook", "rice_start", "rice_pots", "alerted_rice")
+        val names = if (key == RICE) listOf("rice_day", "rice_used", "rice_cook", "rice_start", "rice_pots", "alerted_rice", "rice_done_at", "rice_stir_reminded")
             else listOf("vats_$key", "started_$key", "alerted_$key")
         undo[key] = System.currentTimeMillis() to names.associateWith { prefs.all[it] }
     }
@@ -220,7 +223,7 @@ class Soup(context: Context) {
         return true
     }
 
-    /** 스마트 플러그 보온 전환 시: 짓는 중인 밥 1솥을 즉시 완료 처리 (이미 끝났으면 false) */
+    /** 스마트 플러그 보온 전환 시: 짓는 중인 밥 1솥을 즉시 완료 처리 + 취사완료 즉시 방송(5분 뒤 2차 방송 예약) */
     @Synchronized fun finishRiceCook(): Boolean {
         val now = System.currentTimeMillis()
         ensureRiceDay(now)
@@ -231,9 +234,13 @@ class Soup(context: Context) {
         c.removeAt(0)
         val a = riceAmts().filter { it > 0.001 }.toMutableList()
         a += rice().perPot.toDouble()
-        prefs.edit().putString("rice_cook", JSONArray(c).toString()).apply()
+        prefs.edit().putString("rice_cook", JSONArray(c).toString())
+            .putLong("rice_done_at", now)
+            .putBoolean("rice_stir_reminded", false)
+            .apply()
         saveRice(a)
-        Diag.add("공기밥 취사 완료(플러그) → ${a.sum().roundToInt()}공기 남음")
+        Diag.add("공기밥 취사 완료(플러그) → ${a.sum().roundToInt()}공기 남음 · 밥 젓기 1차 방송")
+        announce?.invoke(RICE_DONE_SAY)
         checkRice(now)
         return true
     }
@@ -381,9 +388,20 @@ class Soup(context: Context) {
             c.removeAll(done)
             val a = riceAmts().filter { it > 0.001 }.toMutableList()
             repeat(done.size) { a += rice().perPot.toDouble() }
-            prefs.edit().putString("rice_cook", JSONArray(c).toString()).apply()
+            prefs.edit().putString("rice_cook", JSONArray(c).toString())
+                .putLong("rice_done_at", now)
+                .putBoolean("rice_stir_reminded", false)
+                .apply()
             saveRice(a)
-            Diag.add("공기밥 다 지음 → ${a.sum().roundToInt()}공기 남음")
+            Diag.add("공기밥 다 지음 → ${a.sum().roundToInt()}공기 남음 · 밥 젓기 1차 방송")
+            announce?.invoke(RICE_DONE_SAY)
+        }
+        val doneAt = prefs.getLong("rice_done_at", 0L)
+        val stirred = prefs.getBoolean("rice_stir_reminded", false)
+        if (doneAt > 0L && !stirred && now - doneAt >= RICE_STIR_DELAY_MS) {
+            prefs.edit().putBoolean("rice_stir_reminded", true).apply()
+            Diag.add("공기밥 취사완료 5분 경과 → 밥 젓기 2차 방송")
+            announce?.invoke(RICE_DONE_SAY)
         }
         checkRice(now)
     }
@@ -439,9 +457,12 @@ class Soup(context: Context) {
             tick(now)
             val a = riceAmts()
             val pl = plan(now)
+            val doneAt = prefs.getLong("rice_done_at", 0L)
+            val doneMin = if (doneAt > 0L && now >= doneAt) ((now - doneAt) / 60_000L).toInt() else -1
             o.put("remain", a.sum().roundToInt()).put("potsNow", (a.sum() / rc.perPot * 10).roundToInt() / 10.0)
                 .put("pots", JSONArray(a.map { (it / rc.perPot * 100).roundToInt().coerceIn(0, 100) }))
                 .put("cooking", JSONArray(cooking().map { kotlin.math.ceil(((it - now) / 60_000.0).coerceAtLeast(0.0)).toInt() }))
+                .put("riceDoneAt", doneAt).put("riceDoneMin", doneMin)
                 .put("toClose", pl.toClose.roundToInt()).put("runOut", pl.runOut).put("low", pl.low)
                 .put("closed", minuteOfDay(now) >= rc.closeMin)
         }

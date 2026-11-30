@@ -152,25 +152,20 @@ textarea.field{resize:vertical;min-height:96px;line-height:1.5}
 .notice-text{flex:1;font-size:13.5px;font-weight:700;color:var(--text);word-break:keep-all}
 .notice-text.empty{font-weight:500;color:var(--text-3)}
 .notice-edit{font-size:12px;font-weight:700;color:var(--warn-text);flex-shrink:0}
-.nt-suggest{
-  display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;min-height:32px;
+.nt-editor-wrap{position:relative}
+.nt-popup{
+  position:absolute;z-index:40;min-width:128px;max-width:220px;max-height:190px;
+  overflow-y:auto;-webkit-overflow-scrolling:touch;
+  background:var(--surface);border:1px solid var(--border-strong);border-radius:12px;
+  box-shadow:0 8px 24px rgba(15,23,42,.16);padding:4px;
 }
-.nt-chip{
-  display:inline-flex;align-items:center;gap:4px;
-  padding:6px 11px;border-radius:999px;font-size:12.5px;font-weight:700;
-  background:var(--primary-tint);border:1px solid var(--primary-border);color:var(--primary-dark);
-  cursor:pointer;user-select:none;
+.nt-pop-item{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  width:100%;text-align:left;padding:8px 10px;border-radius:8px;
+  font-size:13.5px;font-weight:700;color:var(--text);background:transparent;
 }
-.nt-chip:active{background:var(--primary-soft)}
-.nt-chip.sub{background:var(--subtle);border-color:var(--border);color:var(--text-2);font-weight:600}
-.nt-chip.sel{background:var(--primary);border-color:var(--primary);color:#fff}
-.nt-builder{
-  margin-top:12px;padding:12px;border-radius:14px;
-  background:var(--input);border:1px solid var(--border);
-}
-.nt-b-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:6px}
-.nt-b-lbl{font-size:11.5px;font-weight:700;color:var(--text-3);margin-top:8px}
-.nt-b-lbl:first-child{margin-top:0}
+.nt-pop-item:active,.nt-pop-item:hover{background:var(--primary-tint);color:var(--primary-dark)}
+.nt-pop-sub{font-size:11.5px;font-weight:600;color:var(--text-3)}
 .nt-opt-row{
   display:flex;align-items:center;justify-content:space-between;gap:10px;
   margin-top:12px;padding:10px 12px;border-radius:12px;
@@ -248,12 +243,33 @@ textarea.field{resize:vertical;min-height:96px;line-height:1.5}
 .sec-head{display:flex;align-items:center;justify-content:space-between;padding:12px 4px 6px}
 .sec-title{font-size:13px;font-weight:800;color:var(--text-2);letter-spacing:.01em}
 .sec-meta{font-size:12px;color:var(--text-3);font-weight:600}
-.balju-row{
-  display:flex;align-items:center;gap:10px;padding:11px 10px;border-radius:14px;
-  cursor:pointer;transition:background .12s;
+.balju-swipe-wrap{
+  position:relative;overflow:hidden;border-radius:14px;background:var(--surface);
 }
+.balju-swipe-wrap + .balju-swipe-wrap{border-top:1px solid var(--subtle)}
+.balju-swipe-actions{
+  position:absolute;top:0;right:0;bottom:0;display:flex;align-items:stretch;
+  opacity:0;pointer-events:none;transition:opacity .12s;
+}
+.balju-swipe-wrap.swiping .balju-swipe-actions,
+.balju-swipe-wrap.swiped .balju-swipe-actions{opacity:1;pointer-events:auto}
+.balju-sw-btn{
+  width:64px;border:none;color:#fff;font-size:13px;font-weight:800;
+  display:flex;align-items:center;justify-content:center;cursor:pointer;
+  user-select:none;-webkit-user-select:none;
+}
+.balju-sw-btn.hold{background:var(--warn)}
+.balju-sw-btn.hold:active{background:var(--warn-text)}
+.balju-sw-btn.del{background:var(--danger)}
+.balju-sw-btn.del:active{background:var(--danger-text)}
+.balju-row{
+  position:relative;z-index:1;background:var(--surface);
+  display:flex;align-items:center;gap:10px;padding:12px 10px;border-radius:14px;
+  cursor:pointer;transition:transform .18s ease,background .12s;
+  touch-action:pan-y;user-select:none;-webkit-user-select:none;
+}
+.balju-row.dragging{transition:none}
 .balju-row.checked{background:var(--primary-tint)}
-.balju-row + .balju-row{border-top:1px solid var(--subtle)}
 .chk{
   width:24px;height:24px;border-radius:8px;flex-shrink:0;
   border:1.5px solid var(--border-strong);background:var(--surface);
@@ -264,11 +280,13 @@ textarea.field{resize:vertical;min-height:96px;line-height:1.5}
 .balju-info{flex:1;min-width:0}
 .balju-line{font-size:15px;font-weight:700;color:var(--text);word-break:break-word}
 .balju-sub{font-size:12px;color:var(--text-2);margin-top:2px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-.balju-edit-btn{
-  width:36px;height:36px;border-radius:10px;flex-shrink:0;
-  display:flex;align-items:center;justify-content:center;color:var(--text-2);
+.ai-list-scroll{
+  margin-top:6px;max-height:46vh;overflow-y:auto;-webkit-overflow-scrolling:touch;
+  padding-right:2px;
 }
-.balju-edit-btn:active{background:var(--subtle)}
+.suggest-row{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+}
 .chip-btn{
   display:inline-flex;align-items:center;gap:4px;
   padding:8px 13px;border-radius:999px;font-size:13.5px;font-weight:600;
@@ -777,8 +795,17 @@ input[type=range]{
     }
   }
 
+  const NOTICE_MAX = 300;
   const NOTICE_DAYS = ['일', '월', '화', '수', '목', '금', '토'];
-  const NOTICE_PHRASES = ['단체 예약', '예약', '대관 예정', '포장 예약', '미역국 넉넉히', '조기 마감', '임시 휴무'];
+  const NOTICE_PHRASES = ['단체 예약', '대관 예정', '예약', '포장 예약', '미역국 넉넉히', '황태 넉넉히', '조기 마감', '임시 휴무'];
+  const NOTICE_TIMES = (() => {
+    const arr = [];
+    for (let h = 10; h <= 20; h++) {
+      const hh = String(h).padStart(2, '0');
+      arr.push(`${hh}:00`, `${hh}:30`);
+    }
+    return arr;
+  })();
 
   function formatNoticeDate(d) {
     return `${d.getMonth() + 1}/${d.getDate()}(${NOTICE_DAYS[d.getDay()]})`;
@@ -801,6 +828,29 @@ input[type=range]{
     return d;
   }
 
+  function splitNoticeClauses(text) {
+    const raw = String(text || '').trim();
+    if (!raw) return [];
+    const lines = raw.split(/\n+/);
+    const out = [];
+    lines.forEach((ln) => {
+      const parts = ln.trim().split(/(?=(?:^|\s)\d{1,2}\s*[\/\.]\s*\d{1,2}\s*\([일월화수목금토]\))/);
+      parts.forEach((p) => {
+        const t = p.trim();
+        if (t) out.push(t);
+      });
+    });
+    return out;
+  }
+
+  function extractNewNoticeParts(prevText, nextText) {
+    const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+    const prevClauses = new Set(splitNoticeClauses(prevText).map(norm));
+    const nextClauses = splitNoticeClauses(nextText);
+    const added = nextClauses.filter((c) => !prevClauses.has(norm(c)));
+    return added.join('. ');
+  }
+
   function noticeToSpoken(text) {
     const dayMap = { '일': '일요일', '월': '월요일', '화': '화요일', '수': '수요일', '목': '목요일', '금': '금요일', '토': '토요일' };
     return String(text || '')
@@ -812,112 +862,143 @@ input[type=range]{
       .trim();
   }
 
-  function buildNoticeSuggestions(raw) {
-    const text = String(raw || '');
+  function getCaretCoords(ta, pos) {
+    const style = window.getComputedStyle(ta);
+    const mirror = document.createElement('div');
+    const props = [
+      'boxSizing', 'width', 'overflowX', 'overflowY',
+      'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
+      'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+      'fontStyle', 'fontVariant', 'fontWeight', 'fontStretch', 'fontSize',
+      'lineHeight', 'fontFamily', 'textAlign', 'letterSpacing', 'wordSpacing', 'tabSize'
+    ];
+    mirror.style.position = 'absolute';
+    mirror.style.visibility = 'hidden';
+    mirror.style.whiteSpace = 'pre-wrap';
+    mirror.style.wordWrap = 'break-word';
+    mirror.style.top = '0';
+    mirror.style.left = '-9999px';
+    props.forEach((p) => { mirror.style[p] = style[p]; });
+    mirror.style.width = ta.clientWidth + 'px';
+    mirror.textContent = ta.value.slice(0, pos);
+    const span = document.createElement('span');
+    span.textContent = '\u200b';
+    mirror.appendChild(span);
+    document.body.appendChild(mirror);
+    const lh = parseFloat(style.lineHeight) || (parseFloat(style.fontSize) * 1.45) || 21;
+    const coords = {
+      left: span.offsetLeft - ta.scrollLeft,
+      top: span.offsetTop - ta.scrollTop + lh + 4
+    };
+    document.body.removeChild(mirror);
+    return coords;
+  }
+
+  function buildNoticePopup(beforeCaret) {
+    const text = String(beforeCaret || '');
     const out = [];
-    const push = (label, replaceFrom, insert) => {
-      if (!out.some((x) => x.label === label)) out.push({ label, replaceFrom, insert });
+    const push = (label, sub, replaceFrom, insert) => {
+      if (!out.some((x) => x.label === label && x.insert === insert)) {
+        out.push({ label, sub: sub || '', replaceFrom, insert });
+      }
     };
 
-    // 1) 날짜 패턴 자동완성 (예: 12/5, 12//5, 12.5, 12-5, 1205, 오늘, 내일, 모레)
-    const mDate = text.match(/(?:^|\s)(\d{1,2})[\/\.\-]{1,2}(\d{1,2})$/);
+    // 현재 작성 중인 문장(줄 또는 마지막 날짜 이후) 파악
+    const lastNl = text.lastIndexOf('\n');
+    const curLine = text.slice(lastNl + 1);
+    const dateMatches = [...curLine.matchAll(/\d{1,2}\/\d{1,2}\([일월화수목금토]\)/g)];
+    const curEntry = dateMatches.length ? curLine.slice(dateMatches[dateMatches.length - 1].index) : curLine;
+    const hasTimeInEntry = /\d{1,2}:\d{2}/.test(curEntry);
+
+    // 1) 날짜 패턴 (12/5, 12//5, 12.5, 12-5, 오늘, 내일, 모레)
+    const mDate = text.match(/(?:^|[\s\n])(\d{1,2})[\/\.\-]{1,2}(\d{1,2})$/);
     if (mDate) {
       const d = resolveMonthDay(Number(mDate[1]), Number(mDate[2]));
       if (d) {
-        const token = mDate[0].trimStart();
-        const full = formatNoticeDate(d) + ' ';
-        push(full.trim(), text.length - token.length, full);
-        ['10:30', '11:00', '11:30', '12:00', '12:30'].forEach((t) => {
-          push(`${formatNoticeDate(d)} ${t}`, text.length - token.length, `${formatNoticeDate(d)} ${t} `);
-        });
-        return out.slice(0, 6);
+        const tok = mDate[0].replace(/^[\s\n]/, '');
+        const full = formatNoticeDate(d);
+        push(full, '요일 자동완성', text.length - tok.length, full + ' ');
+        return out;
       }
     }
-    const m4 = text.match(/(?:^|\s)(0?[1-9]|1[0-2])([0-3]\d)$/);
-    if (m4) {
-      const token = m4[0].trimStart();
-      const mm = Number(m4[1]), dd = Number(m4[2]);
-      const d = resolveMonthDay(mm, dd);
-      const hh = Number(token.slice(0, 2)), mi = Number(token.slice(2, 4));
-      if (d && !text.trimEnd().match(/\([일월화수목금토]\)\s+\d{4}$/)) {
-        const full = formatNoticeDate(d) + ' ';
-        push(`날짜 ${full.trim()}`, text.length - token.length, full);
-      }
-      if (hh >= 7 && hh <= 22 && mi < 60) {
-        const tm = `${String(hh).padStart(2, '0')}:${String(mi).padStart(2, '0')} `;
-        push(`시간 ${tm.trim()}`, text.length - token.length, tm);
-      }
-      if (out.length) return out.slice(0, 6);
-    }
-    const mRel = text.match(/(?:^|\s)(오늘|내일|모레)$/);
+    const mRel = text.match(/(?:^|[\s\n])(오늘|내일|모레)$/);
     if (mRel) {
       const off = mRel[1] === '오늘' ? 0 : mRel[1] === '내일' ? 1 : 2;
-      const full = formatNoticeDate(makeDateOffset(off)) + ' ';
-      push(full.trim(), text.length - mRel[1].length, full);
+      const full = formatNoticeDate(makeDateOffset(off));
+      push(full, mRel[1], text.length - mRel[1].length, full + ' ');
       return out;
     }
 
-    // 2) 시간 패턴 자동완성 (예: 11시, 11시반, 930, 12:3)
-    const mKorTime = text.match(/(?:^|\s)(\d{1,2})시(반)?$/);
+    // 2) 시간 콜론 입력 (예: 10:, 11:, 12:3) → :00 / :30 팝업
+    const mColon = text.match(/(?:^|[\s\n])(\d{1,2}):([0-5]?)$/);
+    if (mColon) {
+      const h = Number(mColon[1]);
+      if (h >= 10 && h <= 21) {
+        const hh = String(h).padStart(2, '0');
+        const tok = mColon[0].replace(/^[\s\n]/, '');
+        const from = text.length - tok.length;
+        const mPrefix = mColon[2];
+        ['00', '30'].forEach((mm) => {
+          if (!mPrefix || mm.startsWith(mPrefix)) {
+            push(`:${mm}`, `${hh}:${mm}`, from, `${hh}:${mm} `);
+          }
+        });
+        if (out.length) return out;
+      }
+    }
+
+    // 3) "11시" / "11시반" 입력
+    const mKorTime = text.match(/(?:^|[\s\n])(\d{1,2})시(반)?$/);
     if (mKorTime) {
       const h = Number(mKorTime[1]);
-      if (h >= 7 && h <= 22) {
-        const tok = mKorTime[0].trimStart();
+      if (h >= 10 && h <= 21) {
         const hh = String(h).padStart(2, '0');
-        if (mKorTime[2]) {
-          push(`${hh}:30`, text.length - tok.length, `${hh}:30 `);
-        } else {
-          push(`${hh}:00`, text.length - tok.length, `${hh}:00 `);
-          push(`${hh}:30`, text.length - tok.length, `${hh}:30 `);
-        }
-        return out;
-      }
-    }
-    const m3Time = text.match(/(?:^|\s)([789])([0-5]\d)$/);
-    if (m3Time) {
-      const tok = m3Time[0].trimStart();
-      const tm = `0${m3Time[1]}:${m3Time[2]} `;
-      push(`시간 ${tm.trim()}`, text.length - tok.length, tm);
-      return out;
-    }
-
-    // 3) 날짜 직후 → 시간 추천
-    if (/\([일월화수목금토]\)\s*$/.test(text)) {
-      const pad = text.endsWith(' ') ? '' : ' ';
-      ['10:00', '10:30', '11:00', '11:30', '12:00', '12:30', '13:00'].forEach((t) => {
-        push(t, text.length, pad + t + ' ');
-      });
-      return out;
-    }
-
-    // 4) 시간 직후 → 자주 쓰는 내용 추천
-    if (/\d{1,2}:\d{2}\s*$/.test(text)) {
-      const pad = text.endsWith(' ') ? '' : ' ';
-      ['단체 예약', '예약', '대관 예정', '포장 예약'].forEach((p) => {
-        push(p, text.length, pad + p + ' ');
-      });
-      return out;
-    }
-
-    // 5) 마지막 토큰이 숫자 → N명 자동완성
-    const mNum = text.match(/(?:^|\s)(\d{1,2})$/);
-    if (mNum) {
-      const n = Number(mNum[1]);
-      if (n >= 2 && n <= 60) {
-        const tok = mNum[1];
+        const tok = mKorTime[0].replace(/^[\s\n]/, '');
         const from = text.length - tok.length;
-        push(`${n}명`, from, `${n}명`);
-        if (!/(예약|대관)\s*\d{1,2}$/.test(text)) {
-          push(`${n}명 예약`, from, `${n}명 예약`);
-          push(`${n}명 단체 예약`, from, `${n}명 단체 예약`);
-          push(`${n}명 대관 예정`, from, `${n}명 대관 예정`);
+        if (mKorTime[2]) {
+          push(`${hh}:30`, '', from, `${hh}:30 `);
+        } else {
+          push(`${hh}:00`, '', from, `${hh}:00 `);
+          push(`${hh}:30`, '', from, `${hh}:30 `);
         }
         return out;
       }
     }
 
-    // 6) 한글 초성/접두어 → 자주 쓰는 공지 문구 자동완성
-    const mWord = text.match(/(?:^|\s)([가-힣ㄱ-ㅎ]{1,6})$/);
+    // 4) 날짜 직후 공백 → 10:00부터 30분 간격 시간 팝업
+    if (/\([일월화수목금토]\)\s+$/.test(text)) {
+      NOTICE_TIMES.forEach((t) => push(t, '', text.length, t + ' '));
+      return out;
+    }
+
+    // 5) 숫자 입력 (커서 위치 문맥에 따라 hh -> :00/:30 또는 N명)
+    const mNum = text.match(/(?:^|[\s\n])(\d{1,2})$/);
+    if (mNum) {
+      const tok = mNum[1];
+      const n = Number(tok);
+      const from = text.length - tok.length;
+      if (!hasTimeInEntry) {
+        // hh (10~20) 입력 시 :00 / :30 팝업
+        if (tok.length === 2 && n >= 10 && n <= 20) {
+          const hh = String(n).padStart(2, '0');
+          push(':00', `${hh}:00`, from, `${hh}:00 `);
+          push(':30', `${hh}:30`, from, `${hh}:30 `);
+          return out;
+        }
+        // 날짜 직후 한 자리 숫자 (1 또는 2) 입력 시 해당 시간대 필터링
+        if (tok.length === 1 && /\([일월화수목금토]\)\s+\d$/.test(text)) {
+          NOTICE_TIMES.filter((t) => t.startsWith(tok)).forEach((t) => push(t, '', from, t + ' '));
+          if (out.length) return out;
+        }
+      } else if (n >= 1 && n <= 99) {
+        // 시간 입력 후 숫자 → N명 자동완성
+        push(`${n}명`, '인원', from, `${n}명 `);
+        return out;
+      }
+    }
+
+    // 6) 한글 초성 / 접두어 입력 → 관련 문구 팝업 (예: ㄷ -> 단체 예약, 대관 예정)
+    const mWord = text.match(/(?:^|[\s\n])([가-힣ㄱ-ㅎ]{1,6})$/);
     if (mWord) {
       const q = mWord[1];
       const from = text.length - q.length;
@@ -928,194 +1009,133 @@ input[type=range]{
       }).join('');
       NOTICE_PHRASES.forEach((p) => {
         const cleanP = p.replace(/\s+/g, '');
-        if ((isCho && getCho(cleanP).startsWith(q)) || (!isCho && p.includes(q) && p !== q)) {
-          push(p, from, p + ' ');
+        if ((isCho && getCho(cleanP).startsWith(q)) || (!isCho && cleanP.startsWith(q) && p !== q)) {
+          push(p, '', from, p + ' ');
         }
       });
       if (out.length) return out.slice(0, 6);
     }
 
-    // 7) 기본 추천 (공지가 비어 있거나 문장 끝)
-    const pad = (text.length && !text.endsWith(' ') && !text.endsWith('\n')) ? ' ' : '';
-    push(`오늘 ${formatNoticeDate(makeDateOffset(0))}`, text.length, pad + formatNoticeDate(makeDateOffset(0)) + ' ');
-    push(`내일 ${formatNoticeDate(makeDateOffset(1))}`, text.length, pad + formatNoticeDate(makeDateOffset(1)) + ' ');
-    push(`모레 ${formatNoticeDate(makeDateOffset(2))}`, text.length, pad + formatNoticeDate(makeDateOffset(2)) + ' ');
-    if (text.trim() && !/명\s*$/.test(text)) {
-      ['8명', '10명', '12명'].forEach((p) => push(p, text.length, pad + p));
-    }
-    return out.slice(0, 6);
+    return out;
   }
 
   $('noticeBanner').onclick = () => {
     if (!apiBase() && !isHttpOrigin) return toast('포스기와 연결된 뒤에 바꿀 수 있습니다');
     const prevNotice = state.notice || '';
-    openSheet('사장님 공지', '날짜·시간·인원을 입력하면 자동으로 형식을 맞춰 드려요', (box, close) => {
-      const todayIsoStr = todayIso();
-      let bDate = makeDateOffset(0);
-      let bTime = '11:30';
-      let bText = '단체 예약';
-      let bCount = 8;
-
+    openSheet('사장님 공지', '날짜·시간·초성을 입력하면 커서 위치에 자동완성이 뜹니다', (box, close) => {
       box.innerHTML = `
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
           <span style="font-size:12.5px;font-weight:700;color:var(--text-2)">공지 내용</span>
-          <span id="ntLen" style="font-size:11.5px;color:var(--text-3)">0/120</span>
+          <span id="ntLen" style="font-size:11.5px;color:var(--text-3)">0/${NOTICE_MAX}</span>
         </div>
-        <textarea class="field" id="ntInput" rows="3" maxlength="120" placeholder="예: 12/1(화) 10:30 단체 예약 12명">${esc(prevNotice)}</textarea>
-        <div class="nt-suggest" id="ntSuggest"></div>
-
-        <div class="nt-builder">
-          <div style="display:flex;align-items:center;justify-content:space-between">
-            <span style="font-size:12.5px;font-weight:800;color:var(--text)">일정 간편 조립</span>
-            <span id="ntPreviewLine" style="font-size:12px;font-weight:700;color:var(--primary-dark)"></span>
-          </div>
-          <div class="nt-b-lbl">날짜</div>
-          <div class="nt-b-row" id="ntDateRow">
-            <button type="button" class="nt-chip sel" data-off="0">오늘 ${esc(formatNoticeDate(makeDateOffset(0)))}</button>
-            <button type="button" class="nt-chip sub" data-off="1">내일 ${esc(formatNoticeDate(makeDateOffset(1)))}</button>
-            <button type="button" class="nt-chip sub" data-off="2">모레</button>
-            <input type="date" id="ntDatePick" value="${todayIsoStr}" style="border:1px solid var(--border);border-radius:999px;padding:4px 8px;font-size:12px;background:var(--surface);color:var(--text)">
-          </div>
-          <div class="nt-b-lbl">시간</div>
-          <div class="nt-b-row" id="ntTimeRow">
-            ${['10:00','10:30','11:00','11:30','12:00','12:30','13:00'].map((t) =>
-              `<button type="button" class="nt-chip ${t === bTime ? 'sel' : 'sub'}" data-tm="${t}">${t}</button>`
-            ).join('')}
-          </div>
-          <div class="nt-b-lbl">내용 · 인원</div>
-          <div class="nt-b-row" id="ntPhraseRow">
-            ${['단체 예약','예약','대관 예정','포장 예약'].map((p) =>
-              `<button type="button" class="nt-chip ${p === bText ? 'sel' : 'sub'}" data-ph="${p}">${p}</button>`
-            ).join('')}
-          </div>
-          <div class="nt-b-row" style="margin-top:8px">
-            <input class="field" id="ntCustomTxt" value="${esc(bText)}" placeholder="내용 (예: 단체 예약)" style="flex:1;padding:8px 10px;font-size:13.5px;border-radius:10px">
-            <button type="button" class="btn btn-secondary btn-sm" id="ntCntMinus" style="min-width:34px;padding:0 8px">−</button>
-            <span id="ntCntVal" style="font-size:13.5px;font-weight:800;min-width:38px;text-align:center">${bCount}명</span>
-            <button type="button" class="btn btn-secondary btn-sm" id="ntCntPlus" style="min-width:34px;padding:0 8px">＋</button>
-          </div>
-          <button type="button" class="btn btn-tonal btn-sm btn-full" id="ntInsertBtn" style="margin-top:10px">＋ 위 공지 칸에 이어붙이기</button>
+        <div class="nt-editor-wrap" id="ntWrap">
+          <textarea class="field" id="ntInput" rows="5" maxlength="${NOTICE_MAX}" placeholder="예: 12/1(화) 10:30 단체 예약 12명">${esc(prevNotice)}</textarea>
+          <div class="nt-popup hidden" id="ntPopup"></div>
         </div>
-
         <label class="nt-opt-row">
-          <span>신규 공지 저장 시 직원 폰 음성 알림 (TTS)</span>
+          <span>신규 추가된 공지만 직원 폰 음성 알림 (TTS)</span>
           <input type="checkbox" id="ntSpeakChk" checked>
         </label>
-
         <div class="btn-row" style="margin-top:14px">
           <button class="btn btn-secondary" id="ntClear">비우기</button>
-          <button class="btn btn-primary grow-15" id="ntSave">저장하기</button>
+          <button class="btn btn-primary grow-15" id="ntSave">추가</button>
         </div>`;
 
       const inp = box.querySelector('#ntInput');
       const lenEl = box.querySelector('#ntLen');
-      const sugEl = box.querySelector('#ntSuggest');
-      const prevEl = box.querySelector('#ntPreviewLine');
-      const customInp = box.querySelector('#ntCustomTxt');
-      const cntVal = box.querySelector('#ntCntVal');
+      const popEl = box.querySelector('#ntPopup');
+      let lastCaret = inp.value.length;
+      let isComposing = false;
 
-      const composedLine = () => {
-        const parts = [formatNoticeDate(bDate), bTime];
-        const txt = customInp.value.trim();
-        if (txt) parts.push(txt);
-        if (bCount > 0) parts.push(`${bCount}명`);
-        return parts.join(' ');
+      const hidePopup = () => {
+        popEl.classList.add('hidden');
+        popEl.innerHTML = '';
       };
 
-      const paintPreview = () => {
-        prevEl.textContent = composedLine();
-        cntVal.textContent = bCount > 0 ? `${bCount}명` : '인원없음';
+      const applySuggestion = (item) => {
+        // 한국어 IME 조합 중인 글자가 중복 입력되지 않도록 커밋 후 커서 위치에 삽입
+        const wasComposing = isComposing;
+        const pos = inp.selectionStart ?? lastCaret;
+        const end = inp.selectionEnd ?? pos;
+        if (wasComposing) {
+          inp.blur();
+          isComposing = false;
+        }
+        const val = inp.value;
+        const safePos = Math.min(pos, val.length);
+        const safeEnd = Math.min(Math.max(end, safePos), val.length);
+        const safeFrom = Math.min(item.replaceFrom, safePos);
+        const before = val.slice(0, safeFrom);
+        const after = val.slice(safeEnd);
+        const nextVal = (before + item.insert + after).slice(0, NOTICE_MAX);
+        const nextCaret = Math.min(NOTICE_MAX, before.length + item.insert.length);
+        inp.value = nextVal;
+        lastCaret = nextCaret;
+        inp.focus();
+        inp.setSelectionRange(nextCaret, nextCaret);
+        updatePopup();
       };
 
-      const paintSuggest = () => {
-        lenEl.textContent = `${inp.value.length}/120`;
-        const list = buildNoticeSuggestions(inp.value);
-        sugEl.innerHTML = '';
-        list.forEach((s) => {
+      const updatePopup = () => {
+        lenEl.textContent = `${inp.value.length}/${NOTICE_MAX}`;
+        const pos = inp.selectionStart ?? inp.value.length;
+        lastCaret = pos;
+        const items = buildNoticePopup(inp.value.slice(0, pos));
+        if (!items.length) {
+          hidePopup();
+          return;
+        }
+        popEl.innerHTML = '';
+        items.forEach((item) => {
           const btn = document.createElement('button');
           btn.type = 'button';
-          btn.className = 'nt-chip';
-          btn.textContent = s.label;
-          btn.onclick = () => {
-            inp.value = (inp.value.slice(0, s.replaceFrom) + s.insert).slice(0, 120);
-            inp.focus();
-            inp.setSelectionRange(inp.value.length, inp.value.length);
-            paintSuggest();
+          btn.className = 'nt-pop-item';
+          btn.innerHTML = `<span>${esc(item.label)}</span>${item.sub ? `<span class="nt-pop-sub">${esc(item.sub)}</span>` : ''}`;
+          btn.onmousedown = (e) => e.preventDefault();
+          btn.onclick = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            applySuggestion(item);
           };
-          sugEl.appendChild(btn);
+          popEl.appendChild(btn);
         });
+        popEl.classList.remove('hidden');
+
+        // 커서 위치를 따라가도록 팝업 좌표 계산
+        const caret = getCaretCoords(inp, pos);
+        const popW = Math.min(popEl.offsetWidth || 160, inp.clientWidth);
+        const left = Math.max(0, Math.min(caret.left, Math.max(0, inp.clientWidth - popW)));
+        const top = Math.max(24, Math.min(caret.top, inp.clientHeight + 6));
+        popEl.style.left = `${left}px`;
+        popEl.style.top = `${top}px`;
       };
 
-      inp.addEventListener('input', paintSuggest);
-
-      box.querySelectorAll('#ntDateRow [data-off]').forEach((b) => {
-        b.onclick = () => {
-          bDate = makeDateOffset(Number(b.dataset.off));
-          box.querySelectorAll('#ntDateRow .nt-chip').forEach((x) => {
-            x.classList.toggle('sel', x === b);
-            x.classList.toggle('sub', x !== b);
-          });
-          paintPreview();
-        };
+      inp.addEventListener('compositionstart', () => { isComposing = true; });
+      inp.addEventListener('compositionend', () => { isComposing = false; updatePopup(); });
+      inp.addEventListener('input', updatePopup);
+      inp.addEventListener('click', updatePopup);
+      inp.addEventListener('keyup', (e) => {
+        if (e.key === 'Escape') { hidePopup(); return; }
+        if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) updatePopup();
       });
-      box.querySelector('#ntDatePick').onchange = (e) => {
-        const v = e.target.value;
-        if (!v) return;
-        const [y, m, d] = v.split('-').map(Number);
-        bDate = new Date(y, m - 1, d, 12, 0, 0);
-        box.querySelectorAll('#ntDateRow .nt-chip').forEach((x) => {
-          x.classList.remove('sel');
-          x.classList.add('sub');
-        });
-        paintPreview();
-      };
-      box.querySelectorAll('#ntTimeRow [data-tm]').forEach((b) => {
-        b.onclick = () => {
-          bTime = b.dataset.tm;
-          box.querySelectorAll('#ntTimeRow .nt-chip').forEach((x) => {
-            x.classList.toggle('sel', x === b);
-            x.classList.toggle('sub', x !== b);
-          });
-          paintPreview();
-        };
+      inp.addEventListener('scroll', () => {
+        if (!popEl.classList.contains('hidden')) updatePopup();
       });
-      box.querySelectorAll('#ntPhraseRow [data-ph]').forEach((b) => {
-        b.onclick = () => {
-          bText = b.dataset.ph;
-          customInp.value = bText;
-          box.querySelectorAll('#ntPhraseRow .nt-chip').forEach((x) => {
-            x.classList.toggle('sel', x === b);
-            x.classList.toggle('sub', x !== b);
-          });
-          paintPreview();
-        };
-      });
-      customInp.addEventListener('input', paintPreview);
-      box.querySelector('#ntCntMinus').onclick = () => { bCount = Math.max(0, bCount - 1); paintPreview(); };
-      box.querySelector('#ntCntPlus').onclick = () => { bCount = Math.min(60, bCount + 1); paintPreview(); };
-      box.querySelector('#ntInsertBtn').onclick = () => {
-        const add = composedLine();
-        const cur = inp.value.trim();
-        inp.value = (cur ? `${cur} ${add}` : add).slice(0, 120);
-        paintSuggest();
-        inp.focus();
-      };
 
       const save = async (val, speakPhones) => {
+        hidePopup();
         close();
         try {
           const r = await apiFetch('/api/notice?text=' + encodeURIComponent(val), 'POST');
           const saved = String(r.text || '').trim();
           renderNotice(saved);
           if (saved && speakPhones && saved !== prevNotice.trim()) {
-            const addedOnly = (prevNotice.trim() && saved.startsWith(prevNotice.trim()))
-              ? saved.slice(prevNotice.trim().length).trim()
-              : saved;
-            const spoken = noticeToSpoken(addedOnly || saved);
+            const addedOnly = extractNewNoticeParts(prevNotice, saved);
+            const spoken = noticeToSpoken(addedOnly);
             if (spoken) {
               try {
                 await apiFetch(`/api/say?text=${encodeURIComponent('사장님 공지입니다. ' + spoken)}&to=phones`, 'POST');
-                toast('공지 저장 · 직원 폰 음성 알림 전송됨');
+                toast('공지 반영 · 신규 내용 직원 폰 음성 알림 전송됨');
                 return;
               } catch {}
             }
@@ -1127,8 +1147,8 @@ input[type=range]{
       box.querySelector('#ntClear').onclick = () => save('', false);
       box.querySelector('#ntSave').onclick = () => save(inp.value.trim(), box.querySelector('#ntSpeakChk').checked);
 
-      paintPreview();
-      paintSuggest();
+      lenEl.textContent = `${inp.value.length}/${NOTICE_MAX}`;
+      setTimeout(() => inp.focus(), 60);
     });
   };
 
@@ -1232,12 +1252,16 @@ input[type=range]{
     const pct = Math.max(0, Math.min(100, Math.round(Number(item.pct) || 0)));
     const scale = big ? 1.55 : 1;
     if (item.type === 'cook') {
-      const w = Math.round(62 * scale), h = Math.round(70 * scale);
-      return `<svg width="${w}" height="${h}" viewBox="0 0 62 70">
-        <path d="M22 14 C22 8 27 8 27 4 M31 13 C31 7 36 7 36 3 M40 14 C40 8 45 8 45 4" stroke="#0D9488" stroke-width="2.2" fill="none" stroke-linecap="round"/>
-        <rect x="8" y="20" width="46" height="44" rx="12" fill="#CCFBF1" stroke="#0D9488" stroke-width="2"/>
-        <rect x="14" y="16" width="34" height="6" rx="3" fill="#0F766E"/>
-        <text x="31" y="46" text-anchor="middle" font-size="12" font-weight="800" fill="#0F766E">${esc(item.extra || '취사')}</text>
+      const w = Math.round(66 * scale), h = Math.round(74 * scale);
+      return `<svg width="${w}" height="${h}" viewBox="0 0 66 74">
+        <path d="M22 14 C20 10 25 8 23 3 M33 13 C31 9 36 7 34 2 M44 14 C42 10 47 8 45 3" stroke="#F59E0B" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+        <rect x="20" y="15" width="26" height="5" rx="2.5" fill="#D97706"/>
+        <rect x="8" y="20" width="50" height="44" rx="13" fill="#FFFBEB" stroke="#F59E0B" stroke-width="2.2"/>
+        <rect x="10" y="22" width="46" height="9" rx="5" fill="#FEF3C7"/>
+        <circle cx="48" cy="26.5" r="2.4" fill="#EF4444"/>
+        <text x="33" y="42" text-anchor="middle" font-size="10.5" font-weight="800" fill="#B45309">취사중</text>
+        <text x="33" y="56" text-anchor="middle" font-size="12.5" font-weight="800" fill="#0F172A">${esc(item.extra || '')}</text>
+        <path d="M18 69 Q25 65 33 69 Q41 73 48 69" stroke="#F59E0B" stroke-width="2.2" fill="none" stroke-linecap="round"/>
       </svg>`;
     }
     if (item.type === 'pot') {
@@ -1478,10 +1502,21 @@ input[type=range]{
 
     const pots = o.pots || [];
     const cooking = o.cooking || [];
+    const doneAt = Number(o.riceDoneAt) || 0;
+    const rawDoneMin = doneAt > 0
+      ? Math.max(0, Math.floor((Date.now() - doneAt) / 60000))
+      : (typeof o.riceDoneMin === 'number' ? o.riceDoneMin : -1);
+    const lastPotIdx = pots.length - 1;
+    const hasRecentDone = started && rawDoneMin >= 0 && rawDoneMin < 90 && lastPotIdx >= 0 && Number(pots[lastPotIdx]) >= 95;
+
     const list = started
       ? [
-          ...pots.map((pct, i) => ({ type: 'pot', pct, label: i === 0 ? '지금' : `${i + 1}솥`, now: i === 0, idx: i })),
-          ...cooking.map((m) => ({ type: 'cook', pct: 0, label: '짓는 중', now: false, idx: -1, extra: `${m}분` }))
+          ...pots.map((pct, i) => {
+            const isJustDone = hasRecentDone && i === lastPotIdx;
+            const lbl = isJustDone ? `취사완료(${rawDoneMin}분 지남)` : (i === 0 ? '지금' : `${i + 1}솥`);
+            return { type: 'pot', pct: isJustDone ? 100 : pct, label: lbl, now: i === 0 || isJustDone, idx: i };
+          }),
+          ...cooking.map((m) => ({ type: 'cook', pct: 0, label: `취사중(${m}분 남음)`, now: false, idx: -1, extra: `${m}분` }))
         ]
       : [
           { type: 'pot', pct: 100, label: '1솥', now: false, idx: -1 },
@@ -1494,7 +1529,9 @@ input[type=range]{
     list.forEach((item) => {
       const el = document.createElement('div');
       el.className = 'vessel-item';
-      el.innerHTML = vesselSvg(item) + `<span class="vessel-lbl ${item.now ? 'now' : ''}">${esc(item.label)}</span>`;
+      const lblCls = item.type === 'cook' ? 'vessel-lbl' : `vessel-lbl ${item.now ? 'now' : ''}`;
+      const lblStyle = item.type === 'cook' ? ' style="color:var(--warn-text)"' : '';
+      el.innerHTML = vesselSvg(item) + `<span class="${lblCls}"${lblStyle}>${esc(item.label)}</span>`;
       if (started && item.idx >= 0) {
         bindLongPress(el, () => {
           const total = list.filter((x) => x.type === 'pot').reduce((a, x) => a + per * x.pct / 100, 0);
@@ -1524,6 +1561,24 @@ input[type=range]{
       b.onclick = () => openRiceAdjustSheet(o);
       card.appendChild(b);
       return card;
+    }
+
+    if (cooking.length || hasRecentDone) {
+      const pills = document.createElement('div');
+      pills.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-top:10px';
+      cooking.forEach((m) => {
+        const sp = document.createElement('span');
+        sp.className = 'badge badge-warn-soft';
+        sp.textContent = `취사중(${m}분 남음)`;
+        pills.appendChild(sp);
+      });
+      if (hasRecentDone) {
+        const sp = document.createElement('span');
+        sp.className = 'badge badge-primary';
+        sp.textContent = `취사완료(${rawDoneMin}분 지남)`;
+        pills.appendChild(sp);
+      }
+      card.appendChild(pills);
     }
 
     const runOut = Number(o.runOut ?? -1);
@@ -1971,17 +2026,27 @@ input[type=range]{
     }
     return [...head, ...rest].slice(0, max);
   }
-  function frequentNotRecent(catalog, rows, max) {
-    const now = new Date();
-    const today = Math.floor(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86400000);
+  function frequentOrderedItems(catalog, minCount = 3) {
     return catalog
-      .filter((c) => {
-        const diff = today - c.day;
-        if (diff < 3 || diff > 365) return false;
-        return !rows.some((r) => c.line.includes(r.name) || r.line === c.line);
-      })
-      .sort((a, b) => b.count - a.count)
-      .slice(0, max);
+      .filter((c) => c.count >= minCount)
+      .sort((a, b) => (b.count - a.count) || (b.day - a.day));
+  }
+  const BALJU_HIDDEN_KEY = 'chodang_balju_hidden_recs_v1';
+  function getHiddenBaljuRecs() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(BALJU_HIDDEN_KEY) || '[]');
+      return Array.isArray(arr) ? arr.filter((x) => typeof x === 'string' && x.trim()) : [];
+    } catch { return []; }
+  }
+  function saveHiddenBaljuRecs(arr) {
+    try { localStorage.setItem(BALJU_HIDDEN_KEY, JSON.stringify([...new Set(arr)])); } catch {}
+  }
+  function hideBaljuRec(name) {
+    const cur = getHiddenBaljuRecs();
+    if (!cur.includes(name)) { cur.push(name); saveHiddenBaljuRecs(cur); }
+  }
+  function unhideBaljuRec(name) {
+    saveHiddenBaljuRecs(getHiddenBaljuRecs().filter((x) => x !== name));
   }
   function guessCategory(line) {
     return GOODS_KW.some((k) => String(line).includes(k)) ? '공산품' : '신선';
@@ -2091,8 +2156,10 @@ input[type=range]{
     if (recRes.status === 'fulfilled') {
       const r = recRes.value;
       state.balju.rec = r;
+      const hiddenSet = new Set(getHiddenBaljuRecs());
       const rows = [];
       const pushGroup = (arr, g) => (arr || []).forEach((o) => {
+        if (hiddenSet.has(o.name || '')) return;
         const low = o.confidence === 'low' ? ' · 이력 적음' : '';
         rows.push({
           name: o.name || '',
@@ -2278,22 +2345,37 @@ input[type=range]{
       body.appendChild(qc);
     });
 
-    // 그룹별 체크 리스트
+    // 그룹별 체크 리스트 (왼쪽으로 밀어서 보류 · 삭제)
     const titles = ['추천', '곧 필요', '직접 추가'];
     let any = false;
+    let openSwipeClose = null;
+    const closeOpenSwipe = () => { if (openSwipeClose) { openSwipeClose(); openSwipeClose = null; } };
+
     [0, 1, 2].forEach((g) => {
       const grp = b.rows.filter((r) => r.group === g);
       if (!grp.length) return;
       any = true;
       const sh = document.createElement('div');
       sh.className = 'sec-head';
-      sh.innerHTML = `<span class="sec-title">${titles[g]}</span><span class="sec-meta">${grp.length}</span>`;
+      const meta = g === 0 ? `왼쪽으로 밀어 보류·삭제 · ${grp.length}` : String(grp.length);
+      sh.innerHTML = `<span class="sec-title">${titles[g]}</span><span class="sec-meta">${meta}</span>`;
       body.appendChild(sh);
 
       const card = document.createElement('div');
       card.className = 'card';
       card.style.padding = '8px';
       grp.forEach((r) => {
+        const canHold = g === 0 || g === 1;
+        const maxSlide = canHold ? 128 : 68;
+        const wrap = document.createElement('div');
+        wrap.className = 'balju-swipe-wrap';
+
+        const actions = document.createElement('div');
+        actions.className = 'balju-swipe-actions';
+        actions.innerHTML = (canHold ? '<button type="button" class="balju-sw-btn hold">보류</button>' : '')
+          + '<button type="button" class="balju-sw-btn del">삭제</button>';
+        wrap.appendChild(actions);
+
         const row = document.createElement('div');
         row.className = 'balju-row' + (r.checked ? ' checked' : '');
         const stBadge = r.status === '지남' ? '<span class="badge badge-danger" style="padding:2px 7px;font-size:11px">지남</span>'
@@ -2304,19 +2386,30 @@ input[type=range]{
           <div class="balju-info">
             <div class="balju-line">${esc(r.line)}</div>
             ${(stBadge || r.sub) ? `<div class="balju-sub">${stBadge}<span>${esc(r.sub || '')}</span></div>` : ''}
-          </div>
-          <button class="balju-edit-btn" aria-label="수량 수정">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
-          </button>`;
-        row.onclick = (e) => {
-          if (e.target.closest('.balju-edit-btn')) return;
-          r.checked = !r.checked;
-          row.classList.toggle('checked', r.checked);
-          row.querySelector('.chk').innerHTML = r.checked ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' : '';
-          updateBaljuOrderBtn();
+          </div>`;
+        wrap.appendChild(row);
+
+        let isOpen = false;
+        let startX = 0, startY = 0, baseX = 0, curX = 0;
+        let axis = null, suppressUntil = 0, longPressTimer = null;
+
+        const setOpen = (open) => {
+          isOpen = open;
+          curX = open ? -maxSlide : 0;
+          row.classList.remove('dragging');
+          row.style.transform = open ? `translateX(-${maxSlide}px)` : '';
+          wrap.classList.toggle('swiped', open);
+          if (!open) wrap.classList.remove('swiping');
+          if (open) {
+            if (openSwipeClose && openSwipeClose !== closeSelf) openSwipeClose();
+            openSwipeClose = closeSelf;
+          } else if (openSwipeClose === closeSelf) {
+            openSwipeClose = null;
+          }
         };
-        row.querySelector('.balju-edit-btn').onclick = (e) => {
-          e.stopPropagation();
+        const closeSelf = () => setOpen(false);
+
+        const openEditModal = () => {
           openSheet('품목·수량 수정', '문자에 들어갈 품목 줄을 그대로 고쳐 주세요', (sb, close) => {
             sb.innerHTML = `
               <input class="field" id="elInp" value="${esc(r.line)}">
@@ -2335,7 +2428,100 @@ input[type=range]{
             };
           });
         };
-        card.appendChild(row);
+
+        row.addEventListener('pointerdown', (e) => {
+          if (e.button && e.button !== 0) return;
+          startX = e.clientX;
+          startY = e.clientY;
+          baseX = isOpen ? -maxSlide : 0;
+          curX = baseX;
+          axis = null;
+          clearTimeout(longPressTimer);
+          if (!isOpen) {
+            longPressTimer = setTimeout(() => {
+              suppressUntil = Date.now() + 400;
+              openEditModal();
+            }, 520);
+          }
+        });
+        row.addEventListener('pointermove', (e) => {
+          const dx = e.clientX - startX;
+          const dy = e.clientY - startY;
+          if (Math.abs(dx) > 8 || Math.abs(dy) > 8) clearTimeout(longPressTimer);
+          if (!axis) {
+            if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+              if (!isOpen && dx > 0) return;
+              axis = 'x';
+              if (openSwipeClose && openSwipeClose !== closeSelf) closeOpenSwipe();
+              row.classList.add('dragging');
+              wrap.classList.add('swiping');
+              try { row.setPointerCapture(e.pointerId); } catch {}
+            } else if (Math.abs(dy) > 10) {
+              axis = 'y';
+            }
+          }
+          if (axis === 'x') {
+            curX = Math.max(-maxSlide, Math.min(0, baseX + dx));
+            row.style.transform = `translateX(${curX}px)`;
+          }
+        });
+        const finishDrag = () => {
+          clearTimeout(longPressTimer);
+          if (axis === 'x') {
+            suppressUntil = Date.now() + 260;
+            const shouldOpen = baseX === 0 ? (curX < -38) : (curX < -(maxSlide - 32));
+            setOpen(shouldOpen);
+          }
+          axis = null;
+        };
+        row.addEventListener('pointerup', finishDrag);
+        row.addEventListener('pointercancel', finishDrag);
+
+        row.onclick = () => {
+          if (Date.now() < suppressUntil) return;
+          if (isOpen) { setOpen(false); return; }
+          if (openSwipeClose) { closeOpenSwipe(); return; }
+          r.checked = !r.checked;
+          row.classList.toggle('checked', r.checked);
+          row.querySelector('.chk').innerHTML = r.checked ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' : '';
+          updateBaljuOrderBtn();
+        };
+
+        const holdBtn = actions.querySelector('.balju-sw-btn.hold');
+        if (holdBtn) {
+          holdBtn.onclick = async (e) => {
+            e.stopPropagation();
+            closeOpenSwipe();
+            state.balju.rows = state.balju.rows.filter((x) => x !== r);
+            if (state.balju.rec) {
+              if (!Array.isArray(state.balju.rec.snoozed)) state.balju.rec.snoozed = [];
+              if (!state.balju.rec.snoozed.some((s) => s.name === r.name)) {
+                state.balju.rec.snoozed.push({ name: r.name, until: '내일' });
+              }
+            }
+            renderBalju();
+            try {
+              await baljuApi('skip', '', { names: [r.name] });
+              toast(`${r.name} 보류됨 · 내일 다시 추천해요`);
+            } catch (err) {
+              toast(`보류 처리 실패: ${err.message}`);
+            }
+          };
+        }
+        actions.querySelector('.balju-sw-btn.del').onclick = (e) => {
+          e.stopPropagation();
+          closeOpenSwipe();
+          state.balju.rows = state.balju.rows.filter((x) => x !== r);
+          if (canHold) {
+            hideBaljuRec(r.name);
+            toast(`${r.name} 추천에서 숨김 · 직접 추가에는 계속 나와요`);
+          } else {
+            toast(`${r.name} 목록에서 뺌`);
+          }
+          renderBalju();
+        };
+
+        card.appendChild(wrap);
       });
       body.appendChild(card);
     });
@@ -2362,6 +2548,34 @@ input[type=range]{
       sn.style.cssText = 'font-size:12.5px;color:var(--text-3);padding:14px 4px 0;line-height:1.4';
       sn.textContent = '재고 있음 · 보류 중  ' + b.rec.snoozed.map((o) => `${o.name}(~${o.until})`).join(', ');
       body.appendChild(sn);
+    }
+
+    const hiddenRecs = getHiddenBaljuRecs();
+    if (hiddenRecs.length) {
+      const hd = document.createElement('button');
+      hd.type = 'button';
+      hd.style.cssText = 'display:block;text-align:left;font-size:12.5px;color:var(--text-3);padding:10px 4px 0;line-height:1.4';
+      hd.textContent = `추천 제외됨(${hiddenRecs.length}): ${hiddenRecs.join(', ')} · 눌러서 복구`;
+      hd.onclick = () => openSheet('추천 제외 품목 복구', '눌러서 다시 추천 목록에 보이게 할 수 있어요', (sb, close) => {
+        const list = getHiddenBaljuRecs();
+        sb.innerHTML = '<div class="flow" id="hrFlow"></div><button class="btn btn-secondary btn-full" id="hrClose" style="margin-top:16px">닫기</button>';
+        const fl = sb.querySelector('#hrFlow');
+        list.forEach((nm) => {
+          const ch = document.createElement('button');
+          ch.type = 'button';
+          ch.className = 'chip-btn';
+          ch.textContent = `${nm}  복구`;
+          ch.onclick = () => {
+            unhideBaljuRec(nm);
+            close();
+            toast(`${nm} 추천 복구됨`);
+            loadBaljuToday();
+          };
+          fl.appendChild(ch);
+        });
+        sb.querySelector('#hrClose').onclick = close;
+      });
+      body.appendChild(hd);
     }
 
     // 하단 고정 CTA (발주 > 오늘 발주 탭일 때만 표시)
@@ -2404,19 +2618,23 @@ input[type=range]{
   }
 
   function openBaljuAddItemSheet() {
-    loadBaljuCatalog();
-    openSheet('품목 직접 추가', '과거 발주 이력에서 자동완성(초성 검색 가능)', (box, close) => {
+    openSheet('품목 직접 추가', '3회 이상 주문한 품목 전체 · 초성 검색 가능', (box, close) => {
       box.innerHTML = `
         <input class="field" id="aiInp" placeholder="품목 이름 (예: 바지락 또는 ㅂㅈㄹ)" autocomplete="off">
-        <div id="aiList" style="margin-top:6px"></div>
-        <div id="aiHint" style="font-size:12.5px;color:var(--text-3);margin:8px 2px 12px"></div>
-        <div class="btn-row">
+        <div id="aiHint" style="font-size:12.5px;color:var(--text-3);margin:8px 2px 4px"></div>
+        <div id="aiList" class="ai-list-scroll"></div>
+        <div class="btn-row" style="margin-top:12px">
           <button class="btn btn-outline" id="aiNo">취소</button>
           <button class="btn btn-primary grow-15" id="aiOk">추가하기</button>
         </div>`;
       const inp = box.querySelector('#aiInp');
       const listEl = box.querySelector('#aiList');
       const hintEl = box.querySelector('#aiHint');
+      const addDirect = (s) => {
+        close();
+        const hit = state.balju.rows.find((r) => s.includes(r.name));
+        addBaljuCustom(s, s, (hit && hit.category) || guessCategory(s));
+      };
       const render = () => {
         const q = inp.value.trim();
         listEl.innerHTML = '';
@@ -2424,17 +2642,35 @@ input[type=range]{
           hintEl.textContent = q ? '' : '발주 이력을 불러오는 중이거나 직접 입력해 주세요.';
           return;
         }
-        const found = q ? suggestCatalog(state.balju.catalog, q, 6) : frequentNotRecent(state.balju.catalog, state.balju.rows, 5);
+        let found;
+        if (q) {
+          found = suggestCatalog(state.balju.catalog, q, 30);
+        } else {
+          found = frequentOrderedItems(state.balju.catalog, 3);
+          if (!found.length) found = [...state.balju.catalog].sort((a, b) => b.count - a.count);
+        }
         const exact = found.some((c) => c.line === q);
-        hintEl.textContent = !q ? '자주 시키는데 최근 며칠 안 시킨 품목이에요. 눌러서 고르거나 입력하세요.'
+        hintEl.textContent = !q
+          ? `3회 이상 주문한 품목 ${found.length}개 · 탭하면 입력, [추가]로 바로 담기`
           : !found.length ? '처음 시키는 품목이에요. 그대로 추가하면 새 품목으로 기록됩니다.'
-          : exact ? '수량이 다르면 수정한 뒤 [추가하기]를 누르세요.' : '';
+          : exact ? '수량이 다르면 수정한 뒤 [추가하기]를 누르세요.'
+          : `검색 결과 ${found.length}개`;
         found.forEach((c) => {
           if (c.line === q) return;
           const d = document.createElement('div');
-          d.className = 'suggest-item';
-          d.innerHTML = `<div style="font-size:14.5px;font-weight:700">${esc(c.line)}</div><div style="font-size:12px;color:var(--text-3);margin-top:2px">최근 ${esc(c.last)} · ${c.count}회 발주</div>`;
-          d.onclick = () => { inp.value = c.line; render(); inp.focus(); };
+          d.className = 'suggest-item suggest-row';
+          d.innerHTML = `
+            <div style="flex:1;min-width:0">
+              <div style="font-size:14.5px;font-weight:700">${esc(c.line)}</div>
+              <div style="font-size:12px;color:var(--text-3);margin-top:2px">최근 ${esc(c.last)} · ${c.count}회 발주</div>
+            </div>
+            <button type="button" class="btn btn-tonal btn-sm" style="flex-shrink:0;padding:0 12px;min-height:32px;font-size:12.5px">추가</button>`;
+          d.onclick = (e) => {
+            if (e.target.closest('button')) { addDirect(c.line); return; }
+            inp.value = c.line;
+            render();
+            inp.focus();
+          };
           listEl.appendChild(d);
         });
       };
@@ -2443,11 +2679,10 @@ input[type=range]{
       box.querySelector('#aiOk').onclick = () => {
         const s = inp.value.trim();
         if (!s) return toast('품목을 입력해 주세요.');
-        close();
-        const hit = state.balju.rows.find((r) => s.includes(r.name));
-        addBaljuCustom(s, s, (hit && hit.category) || guessCategory(s));
+        addDirect(s);
       };
       render();
+      loadBaljuCatalog().then(() => { if (document.body.contains(listEl)) render(); });
       setTimeout(() => inp.focus(), 80);
     });
   }

@@ -140,7 +140,7 @@ class TodoStore(context: Context) {
 
     @Synchronized
     fun setNotice(text: String, now: Long = System.currentTimeMillis()): String {
-        val clean = text.trim().take(120)
+        val clean = text.trim().take(300)
         prefs.edit().putString("notice", clean).putLong("notice_at", now).apply()
         Diag.add(if (clean.isEmpty()) "공지사항 지움" else "공지사항 변경: $clean")
         return getNoticeJson()
