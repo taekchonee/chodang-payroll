@@ -48,6 +48,8 @@ class Soup(context: Context) {
 
     private val prefs = context.applicationContext.getSharedPreferences("soup", Context.MODE_PRIVATE)
     private val last = mutableMapOf<String, MutableMap<String, Int>>()
+    /** 테이블별 실제로 공기밥 잔량에서 차감 완료된 공기 수 (서빙완료 전=0, 서빙완료/추가주문 시 누적 반영) */
+    private val riceDeducted = mutableMapOf<String, Int>()
     private val undo = mutableMapOf<String, Pair<Long, Map<String, Any?>>>()
     var announce: ((String) -> Unit)? = null
 
@@ -55,6 +57,22 @@ class Soup(context: Context) {
         runCatching {
             val o = JSONObject(prefs.getString("last", "{}"))
             o.keys().forEach { t -> val m = o.getJSONObject(t); last[t] = m.keys().asSequence().associateWith { m.getInt(it) }.toMutableMap() }
+        }
+        if (prefs.contains("rice_deducted")) {
+            runCatching {
+                val o = JSONObject(prefs.getString("rice_deducted", "{}"))
+                o.keys().forEach { t ->
+                    val n = o.optInt(t, 0)
+                    if (n > 0) riceDeducted[t] = n
+                }
+            }
+        } else {
+            // 구버전 업그레이드 시 이미 차감되어 있던 테이블의 중복 차감 방지
+            last.forEach { (t, m) ->
+                val n = m[RICE] ?: 0
+                if (n > 0) riceDeducted[t] = n
+            }
+            saveLast()
         }
         // 직전 버전에서 /api/dash?cooker=취사중 수신 시 임의로 만든 40분 자동 타이머 잔여분 1회 정리
         if (!prefs.getBoolean("migrated_no_auto_cook_v2", false)) {
@@ -174,31 +192,74 @@ class Soup(context: Context) {
 
     @Synchronized fun knows(table: String) = table in last
 
-    @Synchronized fun observe(table: String, items: Map<String, Int>) {
+    @Synchronized fun observe(table: String, items: Map<String, Int>, served: Boolean = false) {
         if (items.isEmpty()) return
         val before = last[table] ?: mutableMapOf()
         val now = mutableMapOf<String, Int>()
         var changed = table !in last
-        fun one(key: String, n: Int) {
+        fun oneSoup(key: String, n: Int) {
             if (n > 0) now[key] = n
             val d = n - (before[key] ?: 0)
             if (d != 0) { changed = true; sold(key, d, table) }
         }
-        pots().forEach { one(it.key, it.count(items)) }
-        one(RICE, rice().count(items))
+        pots().forEach { oneSoup(it.key, it.count(items)) }
+
+        val riceCount = rice().count(items)
+        if (riceCount > 0) now[RICE] = riceCount
+        if (riceCount != (before[RICE] ?: 0)) changed = true
+
+        // 공기밥은 서빙완료 상태일 때만 차감 (서빙완료 후 공기밥 추가주문·일부 취소 포함)
+        if (served) {
+            val deducted = riceDeducted[table] ?: 0
+            val diff = riceCount - deducted
+            if (diff != 0) {
+                changed = true
+                if (riceCount > 0) riceDeducted[table] = riceCount else riceDeducted.remove(table)
+                val why = if (deducted > 0 && diff > 0) "$table 서빙완료 후 추가" else "$table 서빙완료"
+                sold(RICE, diff, why)
+            }
+        }
         last[table] = now
         if (changed) saveLast()
     }
 
+    /** 홀 서빙완료 표시(served=true) 시 미차감 공기밥을 차감하고, 해제(served=false) 시 차감분을 되돌립니다. */
+    @Synchronized fun setRiceServed(table: String, served: Boolean) {
+        val ordered = last[table]?.get(RICE) ?: 0
+        val deducted = riceDeducted[table] ?: 0
+        val target = if (served) ordered else 0
+        val diff = target - deducted
+        if (diff == 0) return
+        if (target > 0) riceDeducted[table] = target else riceDeducted.remove(table)
+        val why = if (served) "$table 서빙완료" else "$table 서빙완료 해제"
+        sold(RICE, diff, why)
+        saveLast()
+    }
+
     @Synchronized fun release(table: String, cancelled: Boolean) {
-        val m = last.remove(table) ?: return
-        if (m.isNotEmpty()) Diag.add("$table 국·밥 ${if (cancelled) "취소 → 되돌림" else "결제 → 그대로"}: ${m.entries.joinToString { "${it.key} ${it.value}" }}")
-        if (cancelled) m.forEach { (k, n) -> if (n > 0) sold(k, -n, "$table 취소") }
+        val m = last.remove(table)
+        val deducted = riceDeducted.remove(table) ?: 0
+        if (m == null && deducted == 0) return
+        val orderedRice = m?.get(RICE) ?: 0
+        if (m != null && m.isNotEmpty()) {
+            Diag.add("$table 국·밥 ${if (cancelled) "취소 → 되돌림" else "결제 → 정산"}: ${m.entries.joinToString { "${it.key} ${it.value}" }}")
+        }
+        if (cancelled) {
+            m?.forEach { (k, n) -> if (k != RICE && n > 0) sold(k, -n, "$table 취소") }
+            if (deducted > 0) sold(RICE, -deducted, "$table 취소")
+        } else {
+            // 서빙완료 표시 없이 바로 결제된 테이블·포장의 미차감 공기밥 정산
+            val remainRice = orderedRice - deducted
+            if (remainRice > 0) sold(RICE, remainRice, "$table 결제 정산")
+        }
         saveLast()
     }
 
     @Synchronized fun move(from: String, to: String) {
-        last.remove(from)?.let { last[to] = it; saveLast() }
+        var changed = false
+        last.remove(from)?.let { last[to] = it; changed = true }
+        riceDeducted.remove(from)?.let { riceDeducted[to] = it; changed = true }
+        if (changed) saveLast()
     }
 
     private fun sold(key: String, n: Int, why: String) {
@@ -578,6 +639,11 @@ class Soup(context: Context) {
     private fun saveLast() {
         val o = JSONObject()
         last.forEach { (t, m) -> o.put(t, JSONObject(m as Map<*, *>)) }
-        prefs.edit().putString("last", o.toString()).apply()
+        val rd = JSONObject()
+        riceDeducted.forEach { (t, n) -> if (n > 0) rd.put(t, n) }
+        prefs.edit()
+            .putString("last", o.toString())
+            .putString("rice_deducted", rd.toString())
+            .apply()
     }
 }

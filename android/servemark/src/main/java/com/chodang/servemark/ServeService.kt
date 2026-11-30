@@ -218,8 +218,9 @@ class ServeService : AccessibilityService() {
             return
         }
         val on = marks.toggle(label)
-        // 서빙완료 → 주방에서 숨김, 해제 → 되살림
+        // 서빙완료 → 주방에서 숨김 & 공기밥 차감, 해제 → 되살림 & 차감 복구
         if (on) kitchen.serve(label, System.currentTimeMillis()) else kitchen.unserve(label)
+        soup.setRiceServed(label, on)
         Diag.add("길게 누름: $label 서빙완료 ${if (on) "표시" else "해제"}")
         overlay?.invalidate()
         handler.post(scanRunnable)
@@ -391,7 +392,7 @@ class ServeService : AccessibilityService() {
             if (t.occupied) {
                 val amt = amountOf(t)
                 if (amt > 0L) takeoutAmounts[t.label] = amt
-                soup.observe(t.label, itemsOf(t))
+                soup.observe(t.label, itemsOf(t), served = false)
             } else if (soup.knows(t.label) || t.label in takeoutAmounts) {
                 val cancelled = isCancel(now)
                 Diag.add("${t.label} 비워짐 → ${if (cancelled) "취소로 봄" else "결제로 봄"} (취소신호 ${ago(now, cancelPromptAt)}, 결제신호 ${ago(now, payAt)})")
@@ -406,7 +407,7 @@ class ServeService : AccessibilityService() {
             val items = itemsOf(t)
             // 다시 주문이 생긴 테이블은 '비워짐' 기록을 먼저 정리
             gone[t.label]?.let { finishGone(t.label, it) }
-            soup.observe(t.label, items)
+            soup.observe(t.label, items, served = marks.has(t.label))
             val seen = marks.orderSince(t.label)
             if (seen == 0L || !kitchen.knownTable(t.label)) {
                 if (seen == 0L) {
@@ -433,6 +434,7 @@ class ServeService : AccessibilityService() {
             val c = kitchen.cookedWaiting(t.label)
             if (c > 0L && now - c > AUTO_SERVE_MS) {
                 marks.add(t.label); kitchen.serve(t.label, now)
+                soup.setRiceServed(t.label, true)
                 Diag.add("${t.label} 조리완료 후 ${AUTO_SERVE_MS / 60_000}분 → 자동 서빙완료")
             }
         }
@@ -553,6 +555,7 @@ class ServeService : AccessibilityService() {
         val table = saleTable ?: return
         val on = marks.toggle(table)
         if (on) kitchen.serve(table, System.currentTimeMillis()) else kitchen.unserve(table)
+        soup.setRiceServed(table, on)
         Diag.add("주문 화면 버튼: $table 서빙완료 ${if (on) "표시" else "해제"}")
         hideSaleButton()
         // 표시 후 주문 화면을 닫습니다(그 화면의 X 하나만).
