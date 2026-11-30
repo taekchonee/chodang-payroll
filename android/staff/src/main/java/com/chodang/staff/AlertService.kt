@@ -583,7 +583,7 @@ class Prefs(ctx: Context) {
     var on: Boolean get() = p.getBoolean("on", true); set(v) = p.edit().putBoolean("on", v).apply()
     var host: String get() = p.getString("host", "") ?: ""; set(v) = p.edit().putString("host", v).apply()
     var extHost: String get() = p.getString("extHost", "taekchonee.iptime.org") ?: "taekchonee.iptime.org"; set(v) = p.edit().putString("extHost", v.trim()).apply()
-    var extPort: Int get() = p.getInt("extPort", 8080); set(v) = p.edit().putInt("extPort", v).apply()
+    var extPort: Int get() = p.getInt("extPort", 3338); set(v) = p.edit().putInt("extPort", v).apply()
     var ownerMode: Boolean get() = p.getBoolean("ownerMode", false); set(v) = p.edit().putBoolean("ownerMode", v).apply()
     var activeBase: String get() = p.getString("activeBase", "") ?: ""; set(v) = p.edit().putString("activeBase", v).apply()
     var engine: String get() = p.getString("engine", "") ?: ""; set(v) = p.edit().putString("engine", v).apply()
