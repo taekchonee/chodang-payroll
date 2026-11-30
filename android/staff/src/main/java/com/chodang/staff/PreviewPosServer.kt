@@ -501,6 +501,7 @@ object PreviewPosServer {
             .put(JSONObject().put("name", "바지락살").put("line", "바지락살 2kg").put("daysSince", 4).put("cycle", 4).put("status", "오늘쯤").put("category", "신선"))
             .put(JSONObject().put("name", "대파(깐것)").put("line", "대파 2단").put("daysSince", 3).put("cycle", 3).put("status", "오늘쯤").put("category", "신선"))
             .put(JSONObject().put("name", "두부").put("line", "판두부 3판").put("daysSince", 2).put("cycle", 2).put("status", "오늘쯤").put("category", "신선"))
+            .put(JSONObject().put("name", "참기름").put("line", "참기름 1통").put("daysSince", 14).put("cycle", 14).put("status", "오늘쯤").put("category", "공산품"))
         val upcoming = JSONArray()
             .put(JSONObject().put("name", "백오이").put("line", "백오이 1봉").put("daysSince", 3).put("cycle", 4).put("status", "곧 필요").put("category", "신선"))
             .put(JSONObject().put("name", "국산 양파").put("line", "국산 양파 1망").put("daysSince", 5).put("cycle", 7).put("status", "곧 필요").put("category", "신선"))

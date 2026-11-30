@@ -1988,7 +1988,7 @@ input[type=range]{
   }
   function baljuTemplate(lines) {
     const store = (state.balju.cfg && state.balju.cfg.storeName) || '초당예반';
-    return `안녕하세요 ${store}입니다.\n내일 발주 부탁드립니다.\n\n${lines || '*'}\n\n감사합니다.`;
+    return `${store}\n-\n${lines || '* '}\n-\n부탁드립니다.`;
   }
   function hasEmptyStarItems(msg) {
     let star = false;
@@ -2476,8 +2476,8 @@ input[type=range]{
     if (!chosen.length) return toast('발주할 품목을 눌러서 골라 주세요.');
     const mainIdx = mainSupplierIndex();
     if (mainIdx < 0) return toast('발주처 탭에서 드림푸드를 먼저 등록해 주세요.');
-    const fresh = chosen.filter((r) => r.category !== '공산품').map((r) => '*' + r.line).join('\n');
-    const goods = chosen.filter((r) => r.category === '공산품').map((r) => '*' + r.line).join('\n');
+    const fresh = chosen.filter((r) => r.category !== '공산품').map((r) => '* ' + r.line).join('\n');
+    const goods = chosen.filter((r) => r.category === '공산품').map((r) => '* ' + r.line).join('\n');
     const lines = fresh && goods ? `${fresh}\n\n${goods}` : (fresh || goods);
     state.balju.draft = baljuTemplate(lines);
     state.balju.selectedSupplier = mainIdx;
@@ -2569,7 +2569,7 @@ input[type=range]{
     msgCard.querySelector('#cpAddLine').onclick = () => {
       const pos = ta.selectionStart ?? ta.value.length;
       const before = ta.value.slice(0, pos);
-      const ins = (before && !before.endsWith('\n') ? '\n' : '') + '*';
+      const ins = (before && !before.endsWith('\n') ? '\n' : '') + '* ';
       ta.value = before + ins + ta.value.slice(pos);
       ta.selectionStart = ta.selectionEnd = pos + ins.length;
       b.draft = ta.value;
