@@ -16,6 +16,7 @@ import kotlin.concurrent.thread
 /**
  * 주방 태블릿용 아주 작은 웹 서버 (매장 와이파이 안에서만, 포트 8080).
  *  GET  /             → 주방 화면 (assets/kds.html)
+ *  GET  /staff        → 직원 앱 하이브리드 화면 (config/staff.html, 5분 자동 갱신)
  *  GET  /api/state    → 주문표 JSON
  *  POST /api/cook?id= → 조리완료
  *  POST /api/undo?id= → 되돌리기
@@ -186,8 +187,14 @@ class KdsServer(context: Context, private val kitchen: Kitchen, private val anno
         fun q(name: String) = Regex("[?&]$name=([^&]*)").find(target)?.groupValues?.get(1)
             ?.let { java.net.URLDecoder.decode(it, "UTF-8") }
         when {
-            method == "GET" && (path == "/" || path == "/index.html") ->
+            method == "GET" && (path == "/" || path == "/index.html") -> {
+                RemoteConfig.refreshIfDue()
                 send(sock, 200, "text/html; charset=utf-8", RemoteConfig.kdsHtml())
+            }
+            method == "GET" && (path == "/staff" || path == "/staff.html") -> {
+                RemoteConfig.refreshIfDue()
+                send(sock, 200, "text/html; charset=utf-8", RemoteConfig.staffHtml())
+            }
             method == "GET" && path == "/api/state" ->
                 send(sock, 200, "application/json; charset=utf-8", stateJson().toByteArray())
             method == "GET" && path == "/api/recipes" ->
@@ -409,6 +416,7 @@ go.onclick=()=>send(t.value);
     private fun send(sock: Socket, code: Int, type: String, body: ByteArray) {
         val head = "HTTP/1.1 $code ${if (code == 200) "OK" else "Not Found"}\r\n" +
             "Content-Type: $type\r\nContent-Length: ${body.size}\r\n" +
+            "Access-Control-Allow-Origin: *\r\n" +
             "Cache-Control: no-store\r\nConnection: close\r\n\r\n"
         sock.getOutputStream().apply { write(head.toByteArray()); write(body); flush() }
     }

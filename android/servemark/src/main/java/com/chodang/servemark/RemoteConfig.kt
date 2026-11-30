@@ -10,7 +10,7 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
- * 설치 없이 바꾸는 설정: GitHub 릴리스의 settings.json 과 주방 화면(kds.html)을 몇 분마다 받아 씁니다.
+ * 설치 없이 바꾸는 설정: GitHub 릴리스의 settings.json, 주방 화면(kds.html), 직원 앱(staff.html)을 몇 분마다 받아 씁니다.
  * 못 받으면 마지막으로 받은 것, 그것도 없으면 앱 안에 들어 있는 기본값(config/ 폴더)을 씁니다.
  */
 object RemoteConfig {
@@ -52,6 +52,7 @@ object RemoteConfig {
     @Volatile var status = "앱 기본값"; private set
 
     @Volatile private var html: ByteArray? = null
+    @Volatile private var staff: ByteArray? = null
     @Volatile private var recipes: ByteArray? = null
     @Volatile private var lastTry = 0L
     private lateinit var dir: File
@@ -65,12 +66,18 @@ object RemoteConfig {
             runCatching { apply(f.readText()); status = "저장된 설정 (" + stamp(f.lastModified()) + ")" }
         }
         File(dir, "kds.html").takeIf { it.exists() }?.let { html = it.readBytes() }
+        File(dir, "staff.html").takeIf { it.exists() }?.let { staff = it.readBytes() }
         File(dir, "recipes.json").takeIf { it.exists() }?.let { recipes = it.readBytes() }
         refreshIfDue()
     }
 
     /** 주방 화면 HTML (받은 것 → 앱 기본값) */
     fun kdsHtml(): ByteArray = html ?: app.assets.open("kds.html").use { it.readBytes() }
+
+    /** 직원 앱 하이브리드 WebView HTML (받은 것 → 앱 기본값) */
+    fun staffHtml(): ByteArray = staff ?: runCatching {
+        app.assets.open("staff.html").use { it.readBytes() }
+    }.getOrElse { "<!doctype html><html lang=ko><head><meta charset=utf-8></head><body>staff.html 없음</body></html>".toByteArray() }
 
     /** 레시피 JSON (받은 것 → 앱 기본값) */
     fun recipesJson(): ByteArray = recipes ?: runCatching {
@@ -98,6 +105,10 @@ object RemoteConfig {
             runCatching {
                 val h = Updater.get(Updater.BASE + "kds.html?t=" + System.currentTimeMillis())
                 if (String(h, Charsets.UTF_8).contains("</html>")) { File(dir, "kds.html").writeBytes(h); html = h }
+            }
+            runCatching {
+                val sh = Updater.get(Updater.BASE + "staff.html?t=" + System.currentTimeMillis())
+                if (String(sh, Charsets.UTF_8).contains("</html>")) { File(dir, "staff.html").writeBytes(sh); staff = sh }
             }
             runCatching {
                 val rc = Updater.get(Updater.BASE + "recipes.json?t=" + System.currentTimeMillis())

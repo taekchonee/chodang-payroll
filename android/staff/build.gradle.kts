@@ -1,16 +1,27 @@
+import groovy.json.JsonSlurper
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
 
-
-/** 이 앱 폴더를 건드린 커밋 수 → 앱 코드가 바뀔 때만 버전이 올라감 (CI 의 version.json 과 같은 계산) */
 fun gitCount(): Int = runCatching {
     val repo = rootDir.parentFile
     val path = projectDir.relativeTo(repo).invariantSeparatorsPath
     ProcessBuilder("git", "rev-list", "--count", "HEAD", "--", path).directory(repo).start()
         .inputStream.bufferedReader().readText().trim().toInt()
 }.getOrDefault(0)
+
+fun readJsonMap(f: java.io.File): Map<String, Any?> = runCatching {
+    if (!f.exists()) emptyMap()
+    else @Suppress("UNCHECKED_CAST") (JsonSlurper().parse(f, "UTF-8") as? Map<String, Any?>).orEmpty()
+}.getOrDefault(emptyMap())
+
+fun quoteJava(v: Any?): String =
+    "\"" + (v?.toString() ?: "").replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+val baljuLocal = readJsonMap(rootProject.file("../balju-agent/config.local.json"))
+val baljuBase = readJsonMap(rootProject.file("../balju-agent/config.json"))
 
 android {
     namespace = "com.chodang.staff"
@@ -22,9 +33,19 @@ android {
         targetSdk = 34
         versionCode = 100 + gitCount()
         versionName = "1.${100 + gitCount()}"
+
+        buildConfigField("String", "BALJU_WEB_APP_URL", quoteJava(baljuLocal["webAppUrl"] ?: baljuBase["webAppUrl"]))
+        buildConfigField("String", "BALJU_TOKEN", quoteJava(baljuLocal["token"] ?: baljuBase["token"]))
+        buildConfigField("String", "BALJU_RECIPIENT", quoteJava(baljuLocal["recipient"] ?: baljuBase["recipient"]))
+        buildConfigField("String", "BALJU_STORE_NAME", quoteJava(baljuBase["storeName"] ?: "초당예반"))
     }
 
-    // LED 간판 앱과 같은 공개 디버그 키로 서명 (업데이트 설치가 되도록)
+    buildFeatures {
+        buildConfig = true
+    }
+
+    sourceSets["main"].assets.srcDirs("src/main/assets", "../../config")
+
     signingConfigs {
         create("shared") {
             storeFile = file("../keystore/shared-debug.jks")

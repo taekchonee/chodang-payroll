@@ -420,6 +420,18 @@ object UiKit {
             render()
         }
 
+        fun setTabVisible(index: Int, visible: Boolean) {
+            if (index !in items.indices) return
+            items[index].visibility = if (visible) View.VISIBLE else View.GONE
+            val visibleCount = items.count { it.visibility == View.VISIBLE }
+            val sp = if (visibleCount >= 3) 14f else 15f
+            items.forEach { it.textSize = sp }
+            if (!visible && selectedIndex == index) {
+                val firstVisible = items.indexOfFirst { it.visibility == View.VISIBLE }.coerceAtLeast(0)
+                setSelected(firstVisible)
+            }
+        }
+
         private fun render() {
             items.forEachIndexed { idx, tv ->
                 val active = idx == selectedIndex
