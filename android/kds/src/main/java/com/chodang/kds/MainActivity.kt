@@ -50,6 +50,7 @@ class MainActivity : Activity() {
     private lateinit var upd: LinearLayout
     private lateinit var updText: TextView
     private val updater by lazy { Updater(this, "kitchen.apk") }
+    private val announcer by lazy { KdsAnnouncer(this, port) }
     private val updateCheck = object : Runnable {
         override fun run() {
             updater.check { latest, cur -> upd.visibility = if (latest != null && latest > cur) View.VISIBLE else View.GONE }
@@ -276,7 +277,7 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {}
 
-    override fun onDestroy() { handler.removeCallbacksAndMessages(null); super.onDestroy() }
+    override fun onDestroy() { announcer.stop(); handler.removeCallbacksAndMessages(null); super.onDestroy() }
 
     private fun showSearchingState() {
         loadingOverlay.visibility = View.VISIBLE
@@ -302,6 +303,7 @@ class MainActivity : Activity() {
         loadingOverlay.visibility = View.GONE
         banner.visibility = View.GONE
         failCount = 0
+        announcer.start(h)
         web.loadUrl("http://$h:$port/")
     }
 
