@@ -18,6 +18,7 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -26,6 +27,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -57,10 +59,51 @@ class MainActivity : Activity() {
     private lateinit var updText: TextView
     private val updater by lazy { Updater(this, "kitchen.apk") }
     private val announcer by lazy { KdsAnnouncer(this, port) }
+    @Volatile private var lastBtStatus = BluetoothAudioGuard.BtStatus("disconnected", "매장주방홈미니")
     private val btGuard by lazy {
-        BluetoothAudioGuard(this, port, { host }) { show, text ->
-            btBannerText.text = text.ifEmpty { "매장 홈미니 블루투스 연결 끊김 · 터치해 재연결" }
-            btBanner.visibility = if (show) View.VISIBLE else View.GONE
+        BluetoothAudioGuard(
+            this,
+            port,
+            { host },
+            onBanner = { show, text ->
+                btBannerText.text = text.ifEmpty { "매장 홈미니 블루투스 연결 끊김 · 터치해 재연결" }
+                btBanner.visibility = if (show) View.VISIBLE else View.GONE
+            },
+            onStatus = { st ->
+                lastBtStatus = st
+                pushBtStatusToWeb(st)
+            }
+        )
+    }
+
+    private inner class KdsBtBridge {
+        @JavascriptInterface
+        fun getStatusJson(): String = JSONObject()
+            .put("state", lastBtStatus.state)
+            .put("name", lastBtStatus.name)
+            .toString()
+
+        @JavascriptInterface
+        fun reconnect() {
+            handler.post {
+                btGuard.connectHomeMini("상단 인디케이터 재연결")
+            }
+        }
+
+        @JavascriptInterface
+        fun refresh() {
+            handler.post {
+                btGuard.refreshStatus()
+                pushBtStatusToWeb(btGuard.currentStatus())
+            }
+        }
+    }
+
+    private fun pushBtStatusToWeb(st: BluetoothAudioGuard.BtStatus) {
+        if (!::web.isInitialized || !pageLoaded) return
+        val js = "window.setKdsBtStatus&&window.setKdsBtStatus(${JSONObject.quote(st.state)},${JSONObject.quote(st.name)})"
+        handler.post {
+            runCatching { web.evaluateJavascript(js, null) }
         }
     }
     private val updateCheck = object : Runnable {
@@ -130,6 +173,7 @@ class MainActivity : Activity() {
             @Suppress("DEPRECATION")
             settings.allowUniversalAccessFromFileURLs = false
             settings.userAgentString = settings.userAgentString + " ChodangKDS"
+            addJavascriptInterface(KdsBtBridge(), "KdsBt")
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val uri = request?.url ?: return true
@@ -145,6 +189,8 @@ class MainActivity : Activity() {
                     pageLoaded = true
                     failCount = 0
                     banner.visibility = View.GONE
+                    pushBtStatusToWeb(lastBtStatus)
+                    btGuard.refreshStatus()
                 }
                 @Deprecated("Deprecated in Java")
                 override fun onReceivedError(v: WebView?, code: Int, d: String?, url: String?) {
@@ -346,6 +392,7 @@ class MainActivity : Activity() {
             window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or
                 View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
         }
+        btGuard.refreshStatus()
     }
 
     @Deprecated("Deprecated in Java")

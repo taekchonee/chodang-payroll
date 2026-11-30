@@ -769,6 +769,16 @@ input[type=range]{
       if (notice) renderNotice(notice.text || '');
       if (todos) renderTodos(todos.items || []);
       if (soup) {
+        const riceItem = (soup.items || []).find((x) => x.kind === 'rice' || x.key === 'rice');
+        if (riceItem && typeof riceItem.cookerStatus !== 'string') {
+          const st = await apiFetch('/api/state').catch(() => null);
+          const dc = String((st && st.dash && st.dash.cooker) || '').trim();
+          state.lastDashCooker = dc;
+          riceItem.cookerStatus = dc;
+          riceItem.cookerCooking = dc.includes('취사') && !dc.includes('완료');
+        } else if (riceItem) {
+          state.lastDashCooker = String(riceItem.cookerStatus || '').trim();
+        }
         $('emptyStateCard').classList.add('hidden');
         if (Bridge && Bridge.updateSales) {
           Bridge.updateSales(Number(soup.stats && soup.stats.totalSales) || 0);
@@ -1501,13 +1511,36 @@ input[type=range]{
     }
 
     const pots = o.pots || [];
-    const cooking = o.cooking || [];
+    const cooking = Array.isArray(o.cooking) ? o.cooking : [];
+    const cookerStatus = String(o.cookerStatus || '').trim();
+    const cookerCooking = !!o.cookerCooking || (cookerStatus.includes('취사') && !cookerStatus.includes('완료'));
+    const hasCooking = cooking.length > 0 || cookerCooking;
     const doneAt = Number(o.riceDoneAt) || 0;
     const rawDoneMin = doneAt > 0
       ? Math.max(0, Math.floor((Date.now() - doneAt) / 60000))
       : (typeof o.riceDoneMin === 'number' ? o.riceDoneMin : -1);
     const lastPotIdx = pots.length - 1;
     const hasRecentDone = started && rawDoneMin >= 0 && rawDoneMin < 90 && lastPotIdx >= 0 && Number(pots[lastPotIdx]) >= 95;
+
+    const cookItems = cooking.length > 0
+      ? cooking.map((m) => ({
+          type: 'cook',
+          pct: 0,
+          label: cookerCooking ? `전력 취사중(${m}분)` : `취사중(${m}분 남음)`,
+          now: false,
+          idx: -1,
+          extra: `${m}분`
+        }))
+      : (cookerCooking
+          ? [{
+              type: 'cook',
+              pct: 0,
+              label: `전력 감지 · ${cookerStatus || '취사중'}`,
+              now: false,
+              idx: -1,
+              extra: '전력'
+            }]
+          : []);
 
     const list = started
       ? [
@@ -1516,11 +1549,12 @@ input[type=range]{
             const lbl = isJustDone ? `취사완료(${rawDoneMin}분 지남)` : (i === 0 ? '지금' : `${i + 1}솥`);
             return { type: 'pot', pct: isJustDone ? 100 : pct, label: lbl, now: i === 0 || isJustDone, idx: i };
           }),
-          ...cooking.map((m) => ({ type: 'cook', pct: 0, label: `취사중(${m}분 남음)`, now: false, idx: -1, extra: `${m}분` }))
+          ...cookItems
         ]
       : [
           { type: 'pot', pct: 100, label: '1솥', now: false, idx: -1 },
-          { type: 'pot', pct: 100, label: '2솥', now: false, idx: -1 }
+          { type: 'pot', pct: 100, label: '2솥', now: false, idx: -1 },
+          ...cookItems
         ];
     if (!list.length) list.push({ type: 'pot', pct: 0, label: '비었음', now: false, idx: -1 });
 
@@ -1538,16 +1572,43 @@ input[type=range]{
           const rest = total - per * item.pct / 100;
           openEditPctSheet('rice', `공기밥 · ${item.idx === 0 ? '지금 솥' : `${item.idx + 1}번째 솥`}`, item, per, rest, '공기');
         });
-      } else if (started && item.type === 'cook') {
+      } else if (item.type === 'cook') {
         el.onclick = () => {
           openConfirm('취사 완료 (수동)', 'HA 자동 완료가 안 잡혔을 때 수동으로 완료 처리합니다. 짓는 중인 밥 1솥을 즉시 반영할까요?', '네, 완료', () => {
-            postSoup('/api/soup/rice_done', 'rice', '공기밥 취사 완료 (+1솥)');
+            postSoup('/api/soup/rice_done?manual=1', 'rice', '공기밥 취사 완료 (+1솥)');
           });
         };
       }
       vWrap.appendChild(el);
     });
     card.appendChild(vWrap);
+
+    if (hasCooking || hasRecentDone) {
+      const pills = document.createElement('div');
+      pills.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-top:10px';
+      if (cooking.length) {
+        cooking.forEach((m, idx) => {
+          const sp = document.createElement('span');
+          sp.className = 'badge badge-warn-soft';
+          sp.textContent = cookerCooking && idx === 0
+            ? `전력 감지 · 취사중(${m}분 남음)`
+            : `취사중(${m}분 남음)`;
+          pills.appendChild(sp);
+        });
+      } else if (cookerCooking) {
+        const sp = document.createElement('span');
+        sp.className = 'badge badge-warn-soft';
+        sp.textContent = `전력 감지 · ${cookerStatus || '취사중'}`;
+        pills.appendChild(sp);
+      }
+      if (hasRecentDone) {
+        const sp = document.createElement('span');
+        sp.className = 'badge badge-primary';
+        sp.textContent = `취사완료(${rawDoneMin}분 지남)`;
+        pills.appendChild(sp);
+      }
+      card.appendChild(pills);
+    }
 
     if (!started) {
       const h = document.createElement('div');
@@ -1563,24 +1624,6 @@ input[type=range]{
       return card;
     }
 
-    if (cooking.length || hasRecentDone) {
-      const pills = document.createElement('div');
-      pills.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-top:10px';
-      cooking.forEach((m) => {
-        const sp = document.createElement('span');
-        sp.className = 'badge badge-warn-soft';
-        sp.textContent = `취사중(${m}분 남음)`;
-        pills.appendChild(sp);
-      });
-      if (hasRecentDone) {
-        const sp = document.createElement('span');
-        sp.className = 'badge badge-primary';
-        sp.textContent = `취사완료(${rawDoneMin}분 지남)`;
-        pills.appendChild(sp);
-      }
-      card.appendChild(pills);
-    }
-
     const runOut = Number(o.runOut ?? -1);
     const urgent = runOut >= 0 && runOut <= cookMin;
     const statusMsg = o.closed ? '영업 마감 시간'
@@ -1594,7 +1637,7 @@ input[type=range]{
     const hint = document.createElement('div');
     hint.className = 'vessel-hint';
     hint.style.marginTop = '2px';
-    hint.textContent = cooking.length
+    hint.textContent = hasCooking
       ? '솥을 길게 눌러 % 보정 · 짓는 중 솥을 눌러 수동 완료'
       : '솥을 길게 눌러 %를 직접 보정할 수 있어요';
     card.appendChild(hint);
@@ -1609,7 +1652,7 @@ input[type=range]{
     cookBtn.textContent = '짓는 중 (수동)';
     cookBtn.onclick = () => {
       openConfirm('짓는 중 (수동)', `HA 전력 감지가 누락됐을 때 수동으로 등록합니다.\n${cookMin}분 뒤에 1솥(${per}공기)이 더해집니다. 등록할까요?`, '네, 등록', () => {
-        postSoup('/api/soup/open?key=rice', 'rice', `공기밥 짓는 중 (수동) · ${cookMin}분 뒤 +1솥`);
+        postSoup('/api/soup/open?key=rice&manual=1', 'rice', `공기밥 짓는 중 (수동) · ${cookMin}분 뒤 +1솥`);
       });
     };
 
@@ -1629,6 +1672,8 @@ input[type=range]{
     const per = Number(o.perPot) || 17;
     const cookMin = Number(o.cookMin) || 40;
     const cookingLen = (o.cooking || []).length;
+    const cookerStatus = String(o.cookerStatus || '').trim();
+    const cookerCooking = !!o.cookerCooking || (cookerStatus.includes('취사') && !cookerStatus.includes('완료'));
     let want = o.started ? Math.round((Number(o.potsNow) || 0) * 10) / 10 : 2.0;
 
     openSheet('공기밥 수량 맞추기', '실제 남은 밥솥 수에 맞춰 주세요 (0.1솥 단위)', (box, close) => {
@@ -1649,7 +1694,7 @@ input[type=range]{
           <button class="btn btn-primary grow-15" id="raApply">적용하기</button>
         </div>
         <button class="btn btn-secondary btn-full" id="raCook" style="margin-top:10px">짓는 중 (수동 · ${cookMin}분 뒤 +1솥)</button>
-        ${cookingLen > 0 ? '<button class="btn btn-tonal btn-full" id="raCookDone" style="margin-top:8px">취사 완료 (수동 · +1솥 즉시 반영)</button>' : ''}
+        ${(cookingLen > 0 || cookerCooking) ? '<button class="btn btn-tonal btn-full" id="raCookDone" style="margin-top:8px">취사 완료 (수동 · +1솥 즉시 반영)</button>' : ''}
       `;
       const paint = () => {
         const tenths = Math.round(want * 10);
@@ -1678,14 +1723,14 @@ input[type=range]{
       };
       box.querySelector('#raCook').onclick = () => {
         openConfirm('짓는 중 (수동)', `HA 전력 감지가 누락됐을 때 수동으로 등록합니다.\n${cookMin}분 뒤에 1솥(${per}공기)이 더해집니다. 등록할까요?`, '네, 등록', () => {
-          postSoup('/api/soup/open?key=rice', 'rice', `공기밥 짓는 중 (수동) · ${cookMin}분 뒤 +1솥`);
+          postSoup('/api/soup/open?key=rice&manual=1', 'rice', `공기밥 짓는 중 (수동) · ${cookMin}분 뒤 +1솥`);
         });
       };
       const doneBtn = box.querySelector('#raCookDone');
       if (doneBtn) {
         doneBtn.onclick = () => {
           openConfirm('취사 완료 (수동)', '짓는 중인 밥 1솥을 즉시 완료 처리할까요?', '네, 완료', () => {
-            postSoup('/api/soup/rice_done', 'rice', '공기밥 취사 완료 (+1솥)');
+            postSoup('/api/soup/rice_done?manual=1', 'rice', '공기밥 취사 완료 (+1솥)');
           });
         };
       }
@@ -1737,6 +1782,13 @@ input[type=range]{
     try {
       const r = await apiFetch(path, 'POST');
       if (!r || !r.ok) return toast('실패했습니다. 다시 눌러 주세요');
+      const riceItem = (r.items || []).find((x) => x.kind === 'rice' || x.key === 'rice');
+      if (riceItem && typeof riceItem.cookerStatus !== 'string' && state.lastDashCooker) {
+        const dc = path.includes('rice_done') ? '보온' : state.lastDashCooker;
+        state.lastDashCooker = dc;
+        riceItem.cookerStatus = dc;
+        riceItem.cookerCooking = dc.includes('취사') && !dc.includes('완료');
+      }
       state.soupSig = '';
       renderSoupList(r, true);
       showUndo(doneMsg, key);

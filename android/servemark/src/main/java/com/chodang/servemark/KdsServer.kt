@@ -182,7 +182,7 @@ class KdsServer(
             .put("weatherAfter", dashWeatherAfter)
             .put("weatherAfterTemp", dashWeatherAfterTemp)
             .put("tofuTemp", dashTofuTemp)
-            .put("cooker", dashCookerStatus))
+            .put("cooker", soup.cookerStatus().ifEmpty { dashCookerStatus }))
         return obj.toString()
     }
 
@@ -277,7 +277,12 @@ class KdsServer(
                 send(sock, 200, "application/json; charset=utf-8", todos.setNotice(q("text").orEmpty()).toByteArray())
             method == "POST" && path == "/api/dash" -> {
                 q("tofu")?.trim()?.let { if (it.isNotEmpty()) dashTofuTemp = it }
-                q("cooker")?.trim()?.let { if (it.isNotEmpty()) dashCookerStatus = it }
+                q("cooker")?.trim()?.let {
+                    if (it.isNotEmpty()) {
+                        dashCookerStatus = it
+                        soup.updateCookerStatus(it)
+                    }
+                }
                 send(sock, 200, "application/json", "{\"ok\":true}".toByteArray())
             }
             method == "POST" && path == "/api/call_owner" -> {
@@ -335,7 +340,8 @@ class KdsServer(
             method == "GET" && path == "/api/busy" ->
                 send(sock, 200, "application/json; charset=utf-8", busy.json().toByteArray())
             method == "POST" && path == "/api/soup/open" -> {
-                val ok = q("key")?.let { soup.open(it) } ?: false
+                val manual = q("manual") == "1" || q("manual") == "true"
+                val ok = q("key")?.let { soup.open(it, manual) } ?: false
                 send(sock, 200, "application/json; charset=utf-8", soupJsonWithStats().replaceFirst("{", "{\"ok\":$ok,").toByteArray())
             }
             method == "POST" && path == "/api/soup/miyeok_timer" -> {
@@ -344,7 +350,8 @@ class KdsServer(
                 send(sock, 200, "application/json; charset=utf-8", soupJsonWithStats().replaceFirst("{", "{\"ok\":$ok,").toByteArray())
             }
             method == "POST" && path == "/api/soup/rice_done" -> {
-                val ok = soup.finishRiceCook()
+                val manual = q("manual") == "1" || q("manual") == "true"
+                val ok = soup.finishRiceCook(manual)
                 send(sock, 200, "application/json; charset=utf-8", soupJsonWithStats().replaceFirst("{", "{\"ok\":$ok,").toByteArray())
             }
             method == "POST" && path == "/api/soup/undo" -> {

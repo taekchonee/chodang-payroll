@@ -34,13 +34,17 @@ class BluetoothAudioGuard(
     private val ctx: Context,
     private val port: Int = 8080,
     private val hostProvider: () -> String?,
-    private val onBanner: (show: Boolean, text: String) -> Unit
+    private val onBanner: (show: Boolean, text: String) -> Unit,
+    private val onStatus: (BtStatus) -> Unit = {}
 ) {
+    data class BtStatus(val state: String, val name: String)
+
     private val handler = Handler(Looper.getMainLooper())
     private val prefs = ctx.getSharedPreferences("kds_bt", Context.MODE_PRIVATE)
     private var a2dp: BluetoothA2dp? = null
     private var registered = false
     private var lastAlertAt = 0L
+    @Volatile private var lastStatus = BtStatus("disconnected", "매장주방홈미니")
 
     private val profileListener = object : BluetoothProfile.ServiceListener {
         override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
@@ -50,7 +54,10 @@ class BluetoothAudioGuard(
             }
         }
         override fun onServiceDisconnected(profile: Int) {
-            if (profile == BluetoothProfile.A2DP) a2dp = null
+            if (profile == BluetoothProfile.A2DP) {
+                a2dp = null
+                emitStatus(BtStatus("disconnected", "매장주방홈미니"))
+            }
         }
     }
 
@@ -65,8 +72,14 @@ class BluetoothAudioGuard(
                 intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
             }
             if (dev != null && isHomeMini(dev)) {
+                val devName = safeDeviceName(dev).ifEmpty { "매장주방홈미니" }
                 if (state == BluetoothProfile.STATE_CONNECTED) {
                     handler.post { onBanner(false, "") }
+                    emitStatus(BtStatus("mini", devName))
+                    return
+                } else if (state == BluetoothProfile.STATE_CONNECTING) {
+                    emitStatus(BtStatus("connecting", devName))
+                    return
                 } else if (state == BluetoothProfile.STATE_DISCONNECTED) {
                     if (isBusinessDay() && isBusinessHours()) {
                         handler.post { onBanner(true, "매장 홈미니 블루투스 연결 끊김 · 터치해 재연결") }
@@ -74,6 +87,7 @@ class BluetoothAudioGuard(
                     }
                 }
             }
+            handler.postDelayed({ refreshStatus() }, 400L)
         }
     }
 
@@ -85,8 +99,14 @@ class BluetoothAudioGuard(
     }
 
     fun start() {
-        if (!hasBtPermission()) return
-        val adapter = BluetoothAdapter.getDefaultAdapter() ?: return
+        if (!hasBtPermission()) {
+            emitStatus(BtStatus("no_permission", "권한 필요"))
+            return
+        }
+        val adapter = BluetoothAdapter.getDefaultAdapter() ?: run {
+            emitStatus(BtStatus("disconnected", "매장주방홈미니"))
+            return
+        }
         runCatching { adapter.getProfileProxy(ctx, profileListener, BluetoothProfile.A2DP) }
         if (!registered) {
             val f = IntentFilter(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
@@ -99,6 +119,21 @@ class BluetoothAudioGuard(
         }
         handler.removeCallbacks(ticker)
         handler.postDelayed(ticker, 5_000L)
+    }
+
+    fun currentStatus(): BtStatus = lastStatus
+
+    fun refreshStatus() {
+        if (!hasBtPermission()) {
+            emitStatus(BtStatus("no_permission", "권한 필요"))
+            return
+        }
+        checkCurrentState(notifyIfDisconnected = false)
+    }
+
+    private fun emitStatus(status: BtStatus) {
+        lastStatus = status
+        handler.post { onStatus(status) }
     }
 
     fun stop() {
@@ -133,7 +168,14 @@ class BluetoothAudioGuard(
     }
 
     private fun tick() {
-        if (!hasBtPermission() || !isBusinessDay()) return
+        if (!hasBtPermission()) {
+            emitStatus(BtStatus("no_permission", "권한 필요"))
+            return
+        }
+        if (!isBusinessDay()) {
+            checkCurrentState(notifyIfDisconnected = false)
+            return
+        }
         val cal = Calendar.getInstance()
         val hour = cal.get(Calendar.HOUR_OF_DAY)
         val min = cal.get(Calendar.MINUTE)
@@ -146,11 +188,13 @@ class BluetoothAudioGuard(
             return
         }
 
-        // 영업시간(09:00~15:00) 중 끊김 감시
-        if (isBusinessHours()) {
-            checkCurrentState(notifyIfDisconnected = true)
-        }
+        // 영업시간(09:00~15:00) 중 끊김 감시 + 그 외 시간도 상단 인디케이터 동기화
+        checkCurrentState(notifyIfDisconnected = isBusinessHours())
     }
+
+    @SuppressLint("MissingPermission")
+    private fun safeDeviceName(d: BluetoothDevice): String =
+        runCatching { d.name }.getOrNull()?.trim().orEmpty()
 
     @SuppressLint("MissingPermission")
     private fun findHomeMini(): BluetoothDevice? {
@@ -173,12 +217,28 @@ class BluetoothAudioGuard(
     private fun checkCurrentState(notifyIfDisconnected: Boolean) {
         val proxy = a2dp ?: return
         val connected = runCatching { proxy.connectedDevices }.getOrDefault(emptyList())
-        val miniConnected = connected.any { isHomeMini(it) }
-        if (miniConnected) {
-            handler.post { onBanner(false, "") }
-        } else if (notifyIfDisconnected && isBusinessDay() && isBusinessHours()) {
-            handler.post { onBanner(true, "매장 홈미니 블루투스 연결 끊김 · 터치해 재연결") }
-            sendDisconnectAlerts("영업 중 주방 태블릿과 매장 홈미니 블루투스 연결이 끊어졌습니다. 확인해 주세요.")
+        val mini = connected.firstOrNull { isHomeMini(it) }
+        val other = connected.firstOrNull { !isHomeMini(it) }
+        val targetName = findHomeMini()?.let { safeDeviceName(it) }.orEmpty().ifEmpty { "매장주방홈미니" }
+        when {
+            mini != null -> {
+                handler.post { onBanner(false, "") }
+                emitStatus(BtStatus("mini", safeDeviceName(mini).ifEmpty { "매장주방홈미니" }))
+            }
+            other != null -> {
+                emitStatus(BtStatus("other", safeDeviceName(other).ifEmpty { "다른 블루투스 기기" }))
+                if (notifyIfDisconnected && isBusinessDay() && isBusinessHours()) {
+                    handler.post { onBanner(true, "매장 홈미니 블루투스 연결 끊김 · 터치해 재연결") }
+                    sendDisconnectAlerts("영업 중 주방 태블릿과 매장 홈미니 블루투스 연결이 끊어졌습니다. 확인해 주세요.")
+                }
+            }
+            else -> {
+                emitStatus(BtStatus("disconnected", targetName))
+                if (notifyIfDisconnected && isBusinessDay() && isBusinessHours()) {
+                    handler.post { onBanner(true, "매장 홈미니 블루투스 연결 끊김 · 터치해 재연결") }
+                    sendDisconnectAlerts("영업 중 주방 태블릿과 매장 홈미니 블루투스 연결이 끊어졌습니다. 확인해 주세요.")
+                }
+            }
         }
     }
 
@@ -187,20 +247,25 @@ class BluetoothAudioGuard(
     fun connectHomeMini(reason: String = "수동 재연결") {
         if (!hasBtPermission()) {
             handler.post { onBanner(true, "블루투스 권한 필요 · 설정에서 허용해 주세요") }
+            emitStatus(BtStatus("no_permission", "권한 필요"))
             return
         }
         val proxy = a2dp
         val mini = findHomeMini()
         if (proxy == null || mini == null) {
             handler.post { onBanner(true, "매장 홈미니 블루투스 연결 실패 (페어링 확인 필요)") }
+            emitStatus(BtStatus("disconnected", "매장주방홈미니"))
             sendDisconnectAlerts("매장 홈미니 블루투스 연결에 실패했습니다. 태블릿 블루투스 페어링을 확인해 주세요.")
             return
         }
+        val miniName = safeDeviceName(mini).ifEmpty { "매장주방홈미니" }
+        emitStatus(BtStatus("connecting", miniName))
 
         thread(isDaemon = true, name = "kds-bt-connect") {
             val connected = runCatching { proxy.connectedDevices }.getOrDefault(emptyList())
             if (connected.any { isHomeMini(it) }) {
                 handler.post { onBanner(false, "") }
+                emitStatus(BtStatus("mini", miniName))
                 return@thread
             }
 
@@ -224,11 +289,18 @@ class BluetoothAudioGuard(
             // 6초 뒤 연결 성공 여부 확인
             Thread.sleep(6000)
             val after = runCatching { proxy.connectedDevices }.getOrDefault(emptyList())
-            val ok = after.any { isHomeMini(it) }
-            if (ok) {
+            val connectedMini = after.firstOrNull { isHomeMini(it) }
+            if (connectedMini != null) {
                 handler.post { onBanner(false, "") }
+                emitStatus(BtStatus("mini", safeDeviceName(connectedMini).ifEmpty { miniName }))
                 sendLog("블루투스 홈미니 연결 성공 ($reason)")
             } else {
+                val other = after.firstOrNull()
+                if (other != null) {
+                    emitStatus(BtStatus("other", safeDeviceName(other).ifEmpty { "다른 블루투스 기기" }))
+                } else {
+                    emitStatus(BtStatus("disconnected", miniName))
+                }
                 handler.post { onBanner(true, "매장 홈미니 블루투스 연결 끊김 · 터치해 재연결") }
                 sendLog("블루투스 홈미니 연결 실패 ($reason)")
                 sendDisconnectAlerts("매장 홈미니 블루투스 연결에 실패했습니다. 태블릿 연결 상태를 확인해 주세요.")
