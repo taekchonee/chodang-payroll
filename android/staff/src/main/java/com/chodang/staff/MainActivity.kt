@@ -25,6 +25,7 @@ import android.view.ViewGroup
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -83,6 +84,8 @@ class MainActivity : Activity() {
     private var showingSettings = false
     private var loadedBase = ""
     private var usingFallback = false
+    private var remoteFailedBase = ""
+    private var remoteFailedAt = 0L
     private var pageReady = false
     private var pendingTabOpen: Pair<String, Boolean>? = null
     private var lastPushedSig = ""
@@ -176,6 +179,7 @@ class MainActivity : Activity() {
         wv.addJavascriptInterface(bridge, "StaffBridge")
         wv.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
+                if (usingFallback && url != LOCAL_FALLBACK_URL) return
                 pageReady = true
                 lastPushedSig = ""
                 bridge.pushNativeState()
@@ -187,20 +191,46 @@ class MainActivity : Activity() {
 
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                 if (request?.isForMainFrame == true && !usingFallback) {
-                    usingFallback = true
-                    loadedBase = ""
-                    view?.loadUrl(LOCAL_FALLBACK_URL)
+                    fallbackToLocal(view, loadedBase)
+                }
+            }
+
+            override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
+                val code = errorResponse?.statusCode ?: 0
+                if (request?.isForMainFrame == true && code >= 400 && !usingFallback) {
+                    fallbackToLocal(view, loadedBase)
                 }
             }
         }
         return wv
     }
 
+    private fun fallbackToLocal(view: WebView?, failedBase: String) {
+        usingFallback = true
+        if (failedBase.isNotEmpty()) {
+            remoteFailedBase = failedBase
+            remoteFailedAt = System.currentTimeMillis()
+        }
+        loadedBase = ""
+        pageReady = false
+        view?.loadUrl(LOCAL_FALLBACK_URL)
+    }
+
+    private fun canTryRemote(base: String, force: Boolean): Boolean {
+        if (base.isEmpty()) return false
+        if (force || remoteFailedBase != base) return true
+        return System.currentTimeMillis() - remoteFailedAt >= 60_000L
+    }
+
     private fun loadStaffPage(force: Boolean = false) {
         val base = if (connected()) AlertService.baseUrl(prefs).trimEnd('/') else ""
-        if (base.isNotEmpty()) {
+        if (canTryRemote(base, force)) {
             if (force || usingFallback || loadedBase != base) {
                 usingFallback = false
+                if (force) {
+                    remoteFailedBase = ""
+                    remoteFailedAt = 0L
+                }
                 loadedBase = base
                 pageReady = false
                 webView.loadUrl("$base/staff?t=${System.currentTimeMillis()}")
@@ -1046,7 +1076,7 @@ class MainActivity : Activity() {
 
         // 포스기 연결 확보/주소 변경 시 자동으로 원격 `/staff` 로드(5분 자동 갱신 적용)
         val activeBase = if (connected()) AlertService.baseUrl(prefs).trimEnd('/') else ""
-        if (activeBase.isNotEmpty() && (usingFallback || loadedBase != activeBase)) {
+        if (canTryRemote(activeBase, force = false) && (usingFallback || loadedBase != activeBase)) {
             loadStaffPage()
         }
         val sig = "${prefs.ownerMode}|${prefs.on}|${connected()}|$s|$activeBase"
