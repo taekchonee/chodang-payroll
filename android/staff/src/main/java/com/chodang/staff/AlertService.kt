@@ -580,6 +580,17 @@ class AlertService : Service() {
 /** 설정 (이 폰 안에만 저장) */
 class Prefs(ctx: Context) {
     private val p = ctx.getSharedPreferences("staff", Context.MODE_PRIVATE)
+    init {
+        if (!p.getBoolean("extPortMigrated3338", false)) {
+            val savedHost = p.getString("extHost", "taekchonee.iptime.org")?.trim().orEmpty()
+            val savedPort = p.getInt("extPort", 3338)
+            val ed = p.edit().putBoolean("extPortMigrated3338", true)
+            if (savedHost == "taekchonee.iptime.org" && savedPort == 8080) {
+                ed.putInt("extPort", 3338).putString("activeBase", "")
+            }
+            ed.apply()
+        }
+    }
     var on: Boolean get() = p.getBoolean("on", true); set(v) = p.edit().putBoolean("on", v).apply()
     var host: String get() = p.getString("host", "") ?: ""; set(v) = p.edit().putString("host", v).apply()
     var extHost: String get() = p.getString("extHost", "taekchonee.iptime.org") ?: "taekchonee.iptime.org"; set(v) = p.edit().putString("extHost", v.trim()).apply()

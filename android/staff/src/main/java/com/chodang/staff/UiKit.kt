@@ -17,6 +17,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.Window
+import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.EditText
@@ -83,15 +84,14 @@ object UiKit {
     fun dp(ctx: Context, v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
     fun dpF(ctx: Context, v: Float): Float = v * ctx.resources.displayMetrics.density
 
-    /** 상단 상태바를 깨끗한 화이트 + 다크 아이콘으로 설정 (API 24~34 대응) */
+    /** 상단 상태바·하단 제스처 바 Edge-to-Edge 대응 (API 24~35+) */
     fun setupLightStatusBar(act: Activity) {
         val w = act.window
         w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
-        w.statusBarColor = UiColors.BG_SURFACE
-        if (Build.VERSION.SDK_INT >= 26) {
-            w.navigationBarColor = UiColors.BG_CANVAS
-        }
         if (Build.VERSION.SDK_INT >= 30) {
+            w.setDecorFitsSystemWindows(false)
+            w.statusBarColor = Color.TRANSPARENT
+            w.navigationBarColor = Color.TRANSPARENT
             w.insetsController?.setSystemBarsAppearance(
                 WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
                     WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
@@ -99,6 +99,10 @@ object UiKit {
                     WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
             )
         } else {
+            w.statusBarColor = UiColors.BG_SURFACE
+            if (Build.VERSION.SDK_INT >= 26) {
+                w.navigationBarColor = UiColors.BG_CANVAS
+            }
             @Suppress("DEPRECATION")
             var flags = w.decorView.systemUiVisibility or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
             if (Build.VERSION.SDK_INT >= 26) {
@@ -108,6 +112,28 @@ object UiKit {
             @Suppress("DEPRECATION")
             w.decorView.systemUiVisibility = flags
         }
+    }
+
+    /** Android 15+ Edge-to-Edge 인셋을 상단 앱바(배경 확장)와 본문 하단(제스처 바·키보드)에 안전 반영 */
+    fun applyEdgeToEdgeInsets(root: View, topViews: List<View>, bottomViews: List<View>) {
+        if (Build.VERSION.SDK_INT < 30) return
+        val topBases = topViews.map { intArrayOf(it.paddingLeft, it.paddingTop, it.paddingRight, it.paddingBottom) }
+        val botBases = bottomViews.map { intArrayOf(it.paddingLeft, it.paddingTop, it.paddingRight, it.paddingBottom) }
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            val sys = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            val ime = insets.getInsets(WindowInsets.Type.ime())
+            val bottom = maxOf(sys.bottom, ime.bottom)
+            topViews.forEachIndexed { i, v ->
+                val b = topBases[i]
+                v.setPadding(b[0] + sys.left, b[1] + sys.top, b[2] + sys.right, b[3])
+            }
+            bottomViews.forEachIndexed { i, v ->
+                val b = botBases[i]
+                v.setPadding(b[0] + sys.left, b[1], b[2] + sys.right, b[3] + bottom)
+            }
+            insets
+        }
+        root.requestApplyInsets()
     }
 
     fun roundedBg(
@@ -250,7 +276,7 @@ object UiKit {
         label: String,
         style: ButtonStyle = ButtonStyle.SECONDARY,
         iconRes: Int? = null,
-        minHeightDp: Int = if (style == ButtonStyle.PRIMARY || style == ButtonStyle.DANGER) 50 else 46,
+        minHeightDp: Int = if (style == ButtonStyle.PRIMARY || style == ButtonStyle.DANGER) 50 else 48,
         textSizeSp: Float = if (style == ButtonStyle.PRIMARY || style == ButtonStyle.DANGER) 15.5f else 14.5f,
         onClick: () -> Unit
     ): LinearLayout {
@@ -323,7 +349,7 @@ object UiKit {
         }
     }
 
-    /** 상단 앱바용 40×40dp 벡터 아이콘 버튼 */
+    /** 상단 앱바용 48×48dp 벡터 아이콘 버튼 (접근성 최소 터치 타깃 충족) */
     fun iconButton(
         ctx: Context,
         iconRes: Int,
@@ -333,14 +359,14 @@ object UiKit {
         borderColor: Int = Color.TRANSPARENT,
         onClick: () -> Unit
     ): FrameLayout {
-        val sz = dp(ctx, 40)
+        val sz = dp(ctx, 48)
         return FrameLayout(ctx).apply {
             layoutParams = LinearLayout.LayoutParams(sz, sz)
             background = rippleBg(
                 fill = bgColor,
                 stroke = borderColor,
                 strokePx = if (borderColor != Color.TRANSPARENT) dp(ctx, 1) else 0,
-                radiusPx = dpF(ctx, 12f),
+                radiusPx = dpF(ctx, 14f),
                 rippleColor = UiColors.RIPPLE_LIGHT
             )
             contentDescription = desc
@@ -376,7 +402,7 @@ object UiKit {
         ctx: Context,
         labels: List<String>,
         initialIndex: Int = 0,
-        private val heightDp: Int = 46,
+        private val heightDp: Int = 48,
         private val onSelect: (Int) -> Unit
     ) : LinearLayout(ctx) {
 
@@ -687,6 +713,14 @@ object UiKit {
             addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             setDimAmount(0.45f)
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            if (Build.VERSION.SDK_INT >= 30) {
+                val baseBottom = dp(act, 24)
+                sheet.setOnApplyWindowInsetsListener { v, insets ->
+                    val nav = insets.getInsets(WindowInsets.Type.navigationBars() or WindowInsets.Type.ime())
+                    v.setPadding(v.paddingLeft, v.paddingTop, v.paddingRight, baseBottom + nav.bottom)
+                    insets
+                }
+            }
         }
 
         sheet.translationY = dpF(act, 70f)

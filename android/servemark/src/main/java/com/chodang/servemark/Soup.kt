@@ -61,12 +61,17 @@ class Soup(context: Context) {
     private fun pots() = RemoteConfig.soups
     private fun rice() = RemoteConfig.rice
     private fun today(now: Long = System.currentTimeMillis()) = SimpleDateFormat("yyyy-MM-dd", Locale.KOREA).format(Date(now))
-    private fun started(k: String) = if (k == RICE) prefs.contains("rice_pots") else prefs.getBoolean("started_$k", false) && prefs.contains("vats_$k")
+    private fun started(k: String) = if (k == RICE) {
+        prefs.contains("rice_pots") && prefs.getString("rice_day", "") == today()
+    } else {
+        prefs.getBoolean("started_$k", false) && prefs.contains("vats_$k")
+    }
 
     private fun ensureRiceDay(now: Long) {
         val t = today(now)
         if (prefs.getString("rice_day", "") != t) {
             prefs.edit().putString("rice_day", t).putFloat("rice_used", 0f).putLong("rice_start", now)
+                .putString("rice_cook", "[]")
                 .putBoolean("alerted_rice", false)
                 .putLong("rice_done_at", 0L).putBoolean("rice_stir_reminded", false).apply()
         }
@@ -223,23 +228,31 @@ class Soup(context: Context) {
         return true
     }
 
-    /** 스마트 플러그 보온 전환 시: 짓는 중인 밥 1솥을 즉시 완료 처리 + 취사완료 즉시 방송(5분 뒤 2차 방송 예약) */
+    /** 스마트 플러그 보온 전환 시: 짓는 중인 밥 1솥을 즉시 완료 처리(단독 신호도 +1솥 보장) + 취사완료 즉시 방송(5분 뒤 2차 방송 예약) */
     @Synchronized fun finishRiceCook(): Boolean {
         val now = System.currentTimeMillis()
-        ensureRiceDay(now)
-        if (!started(RICE)) return false
-        val c = cooking()
-        if (c.isEmpty()) return false
         snapshot(RICE)
-        c.removeAt(0)
+        val wasStarted = started(RICE)
+        if (!wasStarted) {
+            prefs.edit().putString("rice_pots", "[0.0]").putString("rice_day", today(now))
+                .putFloat("rice_used", 0f).putLong("rice_start", now)
+                .putString("rice_cook", "[]").putBoolean("alerted_rice", false).apply()
+        } else {
+            ensureRiceDay(now)
+        }
+        val c = cooking()
+        val hadCooking = c.isNotEmpty()
+        if (hadCooking) c.removeAt(0)
         val a = riceAmts().filter { it > 0.001 }.toMutableList()
         a += rice().perPot.toDouble()
         prefs.edit().putString("rice_cook", JSONArray(c).toString())
             .putLong("rice_done_at", now)
             .putBoolean("rice_stir_reminded", false)
+            .putBoolean("alerted_rice", false)
             .apply()
         saveRice(a)
-        Diag.add("공기밥 취사 완료(플러그) → ${a.sum().roundToInt()}공기 남음 · 밥 젓기 1차 방송")
+        val tag = if (hadCooking) "플러그" else "플러그 단독"
+        Diag.add("공기밥 취사 완료($tag) → ${a.sum().roundToInt()}공기 남음 · 밥 젓기 1차 방송")
         announce?.invoke(RICE_DONE_SAY)
         checkRice(now)
         return true

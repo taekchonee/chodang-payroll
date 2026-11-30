@@ -111,7 +111,8 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(UiKit.C.bgCanvas)
         }
-        root.addView(buildAppBar(), UiKit.matchWrap())
+        val appBar = buildAppBar()
+        root.addView(appBar, UiKit.matchWrap())
         root.addView(View(this).apply { setBackgroundColor(UiKit.C.borderSubtle) },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1)))
 
@@ -138,9 +139,11 @@ class MainActivity : Activity() {
 
         val scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
+            clipToPadding = false
             addView(centeredHolder, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        UiKit.applyEdgeToEdgeInsets(root, appBar, scroll)
         return root
     }
 

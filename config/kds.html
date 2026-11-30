@@ -500,13 +500,20 @@ footer{
 .soup-row.rice-danger{
   background:rgba(239,68,68,.14);border-color:#EF4444;box-shadow:0 0 14px rgba(239,68,68,.25);
 }
+.soup-row.rice-done{
+  background:rgba(16,185,129,.12);border-color:rgba(16,185,129,.55);
+}
 .soup-name{font-size:16px;font-weight:800;color:#CBD5E1;letter-spacing:-.03em}
 .soup-val{font-family:var(--mono);font-size:56px;font-weight:900;color:#fff;line-height:.95;letter-spacing:-.04em}
 .soup-val small{font-size:12px;font-weight:700;color:#94A3B8;letter-spacing:0;margin-left:1px}
+.soup-sub{font-size:12px;font-weight:800;color:#94A3B8;line-height:1.15;margin-top:-2px}
+.soup-sub.s-warn{color:#FCD34D}
+.soup-sub.s-teal{color:#5EEAD4}
 .soup-row.soup-warn .soup-val{color:#FBBF24}
 .soup-row.rice-danger .soup-val{color:#F87171}
-.mc-badge{width:100%;font-size:15px;font-weight:900;padding:6px 4px;border-radius:8px;text-align:center}
+.mc-badge{width:100%;font-size:14px;font-weight:900;padding:6px 4px;border-radius:8px;text-align:center;line-height:1.15}
 .mc-badge.b-ok{background:rgba(16,185,129,.18);color:#34D399}
+.mc-badge.b-teal{background:rgba(20,184,166,.26);color:#5EEAD4;border:1px solid rgba(45,212,191,.35)}
 .mc-badge.b-amber{background:rgba(245,158,11,.22);color:#FBBF24}
 .mc-badge.b-blue{background:rgba(56,189,248,.2);color:#38BDF8}
 .mc-badge.b-red{background:#EF4444;color:#fff;animation:pulse 1.5s infinite}
@@ -622,10 +629,11 @@ function col(s,add){const c=state.cfg||{amber:300,red:600};if(s>=c.red)return'#E
 function isUrgent(s){const c=state.cfg||{amber:300,red:600};return s>=c.red}
 function fmt(s){s=Math.max(0,Math.floor(s));return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')}
 function now(){return Date.now()+offset}
-function beep(){if(!audio)return;if(audio.state==='suspended')audio.resume().catch(()=>{});const o=audio.createOscillator(),g=audio.createGain();o.frequency.value=880;o.connect(g);g.connect(audio.destination);g.gain.setValueAtTime(.25,audio.currentTime);g.gain.exponentialRampToValueAtTime(.001,audio.currentTime+.6);o.start();o.stop(audio.currentTime+.6)}
-function soundOn(){if(audio&&audio.state==='running')return;audio=audio||new (window.AudioContext||window.webkitAudioContext)();audio.resume().catch(()=>{});$('soundLbl').textContent='소리 켜짐';$('sound').classList.remove('off');beep()}
-$('sound').onclick=soundOn;document.addEventListener('pointerdown',soundOn,{once:true});
-if(navigator.userAgent.includes('ChodangKDS')){soundOn();$('sound').style.display='none'}
+const isKdsApp=navigator.userAgent.includes('ChodangKDS');
+function beep(){if(isKdsApp||!audio)return;if(audio.state==='suspended')audio.resume().catch(()=>{});const o=audio.createOscillator(),g=audio.createGain();o.frequency.value=880;o.connect(g);g.connect(audio.destination);g.gain.setValueAtTime(.25,audio.currentTime);g.gain.exponentialRampToValueAtTime(.001,audio.currentTime+.6);o.start();o.stop(audio.currentTime+.6)}
+function soundOn(silent){if(audio&&audio.state==='running')return;audio=audio||new (window.AudioContext||window.webkitAudioContext)();audio.resume().catch(()=>{});$('soundLbl').textContent='소리 켜짐';$('sound').classList.remove('off');if(!silent&&!isKdsApp)beep()}
+$('sound').onclick=()=>soundOn(false);document.addEventListener('pointerdown',()=>soundOn(false),{once:true});
+if(isKdsApp){soundOn(true);$('sound').style.display='none'}
 
 async function load(){
   try{
@@ -789,15 +797,34 @@ function renderIdleBoard(){
   // [1행 2열] 국 · 공기밥 잔량 (가로 3칸 벤토, 타이포그래피 최대화)
   const rows=soupItems.map(it=>{
     if(it.key==='rice'){
-      const isCooking=(dash.cooker||'').includes('취사');
+      const cookingArr=Array.isArray(it.cooking)?it.cooking:[];
+      const potsArr=Array.isArray(it.pots)?it.pots:[];
+      const doneAt=Number(it.riceDoneAt)||0;
+      const rawDoneMin=doneAt>0?Math.max(0,Math.floor((now()-doneAt)/60000)):(typeof it.riceDoneMin==='number'?it.riceDoneMin:-1);
+      const lastPotIdx=potsArr.length-1;
+      const hasRecentDone=it.started&&rawDoneMin>=0&&rawDoneMin<90&&lastPotIdx>=0&&Number(potsArr[lastPotIdx])>=95;
+      const isCooking=cookingArr.length>0||(dash.cooker||'').includes('취사');
       const isDanger=it.low&&!isCooking;
       let badge='<div class="mc-badge b-ok">여유</div>';
-      if(isDanger) badge='<div class="mc-badge b-red">밥 지으세요</div>';
-      else if(isCooking) badge='<div class="mc-badge b-blue">취사 중</div>';
-      else if(it.low) badge='<div class="mc-badge b-amber">밥 지으세요</div>';
+      let sub='';
+      if(cookingArr.length>0){
+        badge='<div class="mc-badge b-blue">취사중 '+cookingArr[0]+'분 남음</div>';
+        if(it.low) sub='<div class="soup-sub s-warn">부족 주의</div>';
+      }else if(isDanger){
+        badge='<div class="mc-badge b-red">밥 지으세요</div>';
+        if(hasRecentDone) sub='<div class="soup-sub s-teal">취사완료 '+rawDoneMin+'분</div>';
+      }else if(hasRecentDone){
+        badge=rawDoneMin<15
+          ?'<div class="mc-badge b-teal">취사완료('+rawDoneMin+'분)<br>밥 저어주세요</div>'
+          :'<div class="mc-badge b-teal">취사완료 '+rawDoneMin+'분 지남</div>';
+      }else if(isCooking){
+        badge='<div class="mc-badge b-blue">취사 중</div>';
+      }else if(it.low){
+        badge='<div class="mc-badge b-amber">밥 지으세요</div>';
+      }
       const v=it.started?((it.remain||0)+'<small>공기</small>'):'--';
-      const rowCls='soup-row'+(isDanger?' rice-danger':(it.low?' soup-warn':''));
-      return '<div class="'+rowCls+'"><div class="soup-name">공기밥</div><div class="soup-val">'+v+'</div>'+badge+'</div>';
+      const rowCls='soup-row'+(isDanger?' rice-danger':(it.low?' soup-warn':(hasRecentDone&&!isCooking?' rice-done':'')));
+      return '<div class="'+rowCls+'"><div class="soup-name">공기밥</div><div class="soup-val">'+v+'</div>'+sub+badge+'</div>';
     }
     const rem=it.started?(it.remain||0):'--';
     const unit=esc(it.unit||'인분');
@@ -810,17 +837,20 @@ function renderIdleBoard(){
   // [1행 3열] 신규 기능 슬롯 1
   const cSlot1='<div class="dc"><div class="dh"><div class="dh-l"><i>✨</i>신규 기능 슬롯 1</div></div><div class="empty-slot"><i>➕</i><span>추후 추가 예정</span></div></div>';
 
-  // [2행 1열] 실시간 매출 & Top 3 (가로 3칸 벤토, 타이포그래피 최대화)
+  // [2행 1열] 실시간 매출 & Top 3 (판매량 기준 동적 순위 정렬)
   const tot=st.totalSales||0;
   const manTxt=tot>0?(tot/10000).toFixed(1):'0';
+  const top3=[
+    {name:'초당순두부',qty:Number(st.chodang)||0},
+    {name:'짬뽕순두부',qty:Number(st.jjamppong)||0},
+    {name:'제육불고기',qty:Number(st.jeyuk)||0}
+  ].sort((a,b)=>b.qty-a.qty);
   const cSales='<div class="dc dc-sales"><div class="dh"><div class="dh-l"><i>💰</i>실시간 매출 & 판매 Top 3</div><div class="sales-val">'+manTxt+'<small>만원</small></div></div>'+
     '<div class="rank-list">'+
-      '<div class="rank-row rank-1"><span class="rank-badge">1위</span><span class="rank-name">초당순두부</span><span class="rank-qty">'+(st.chodang||0)+'<small>개</small></span></div>'+
-      '<div class="rank-row rank-2"><span class="rank-badge">2위</span><span class="rank-name">짬뽕순두부</span><span class="rank-qty">'+(st.jjamppong||0)+'<small>개</small></span></div>'+
-      '<div class="rank-row rank-3"><span class="rank-badge">3위</span><span class="rank-name">제육불고기</span><span class="rank-qty">'+(st.jeyuk||0)+'<small>개</small></span></div>'+
+      top3.map((m,idx)=>'<div class="rank-row rank-'+(idx+1)+'"><span class="rank-badge">'+(idx+1)+'위</span><span class="rank-name">'+esc(m.name)+'</span><span class="rank-qty">'+m.qty+'<small>개</small></span></div>').join('')+
     '</div></div>';
 
-  // [2행 2열] 보온 & 날씨 (가로 2칸 벤토, 오늘/내일/모레 기본값 내일)
+  // [2행 2열] 보온 & 날씨 (가로 2칸 벤토, 오늘/내일/모레 3일 실제 데이터 연동)
   const tv=parseFloat(dash.tofuTemp);
   let tfCls='safe',tfStat='적정 보온';
   if(!isNaN(tv)){
@@ -830,11 +860,11 @@ function renderIdleBoard(){
   } else {
     tfStat='대기 중';
   }
-  const wToday=dash.weatherToday||dash.weather||'맑음 · 강수 없음';
-  const wTom=(dash.weather||'').replace(/^내일\s*/,'')||'맑음 · 강수 없음';
-  const wAfter=dash.weatherAfter||'맑음 · 강수 없음';
+  const wToday=(dash.weatherToday||'').trim()||'불러오는 중';
+  const wTom=(dash.weather||'').replace(/^내일\s*/,'').trim()||'불러오는 중';
+  const wAfter=(dash.weatherAfter||'').trim()||'불러오는 중';
   const wTxt=weatherDayIdx===0?wToday:(weatherDayIdx===1?wTom:wAfter);
-  const wTemp=weatherDayIdx===0?(dash.weatherTodayTemp||dash.weatherTemp||''):(weatherDayIdx===1?(dash.weatherTemp||''):(dash.weatherAfterTemp||dash.weatherTemp||''));
+  const wTemp=weatherDayIdx===0?(dash.weatherTodayTemp||'--'):(weatherDayIdx===1?(dash.weatherTemp||'--'):(dash.weatherAfterTemp||'--'));
   const kind=wTxt.includes('눈')?'snow':wTxt.includes('비')?'rain':wTxt.includes('맑')?'sun':'cloud';
   const ico={snow:'❄️',rain:'☔',sun:'☀️',cloud:'☁️'}[kind];
 

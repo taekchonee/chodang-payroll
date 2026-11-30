@@ -3,7 +3,6 @@ package com.chodang.staff
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -70,8 +69,13 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private lateinit var bridge: StaffBridge
     private lateinit var settingsView: View
+    private lateinit var settingsBarWrap: View
+    private lateinit var settingsScroll: ScrollView
 
     // 설정 화면 뷰
+    private lateinit var settingsConnPill: UiKit.StatusPill
+    private lateinit var settingsModeBadge: TextView
+    private lateinit var settingsSummarySub: TextView
     private lateinit var setupCard: LinearLayout
     private lateinit var setupNotifBadge: TextView
     private lateinit var setupBatBadge: TextView
@@ -105,17 +109,30 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Thread.setDefaultUncaughtExceptionHandler { _, e ->
-            val trace = android.util.Log.getStackTraceString(e).take(400)
-            val base = runCatching { AlertService.baseUrl(Prefs(this)) }.getOrDefault("")
-            if (base.isNotEmpty()) {
-                runCatching {
-                    val q = URLEncoder.encode("CRASH: ${e.javaClass.simpleName}: ${e.message} | $trace", "UTF-8")
-                    (URL("$base/api/log?app=staff&msg=$q").openConnection() as HttpURLConnection).run {
-                        requestMethod = "POST"; connectTimeout = 1000; readTimeout = 1500
-                        responseCode; disconnect()
+        val prevCrashHandler = Thread.getDefaultUncaughtExceptionHandler()
+        val handlingCrash = java.util.concurrent.atomic.AtomicBoolean(false)
+        Thread.setDefaultUncaughtExceptionHandler { threadRef, e ->
+            if (handlingCrash.compareAndSet(false, true)) {
+                val trace = android.util.Log.getStackTraceString(e).take(400)
+                val base = runCatching { AlertService.baseUrl(Prefs(applicationContext)) }.getOrDefault("")
+                if (base.isNotEmpty()) {
+                    val sender = thread(isDaemon = true, name = "crash-log") {
+                        runCatching {
+                            val q = URLEncoder.encode("CRASH: ${e.javaClass.simpleName}: ${e.message} | $trace", "UTF-8")
+                            (URL("$base/api/log?app=staff&msg=$q").openConnection() as HttpURLConnection).run {
+                                requestMethod = "POST"; connectTimeout = 800; readTimeout = 1000
+                                responseCode; disconnect()
+                            }
+                        }
                     }
+                    runCatching { sender.join(1200) }
                 }
+            }
+            if (prevCrashHandler != null) {
+                prevCrashHandler.uncaughtException(threadRef, e)
+            } else {
+                android.os.Process.killProcess(android.os.Process.myPid())
+                kotlin.system.exitProcess(10)
             }
         }
         prefs = Prefs(this)
@@ -149,7 +166,14 @@ class MainActivity : Activity() {
         root.addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         setContentView(root)
-        runCatching { UiKit.setupLightStatusBar(this) }
+        runCatching {
+            UiKit.setupLightStatusBar(this)
+            UiKit.applyEdgeToEdgeInsets(
+                root = root,
+                topViews = listOf(mainAppBar, settingsBarWrap),
+                bottomViews = listOf(webView, settingsScroll)
+            )
+        }
 
         bridge.register()
         syncOwnerFeatures()
@@ -161,6 +185,22 @@ class MainActivity : Activity() {
         refresh()
     }
 
+    private fun isTrustedWebUri(uri: Uri?): Boolean {
+        if (uri == null) return false
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        if (scheme == "file") {
+            return uri.toString().startsWith("file:///android_asset/staff.html")
+        }
+        if (scheme != "http" && scheme != "https") return false
+        val h = uri.host?.lowercase().orEmpty()
+        val ext = prefs.extHost.trim().lowercase()
+        val lanHost = prefs.host.trim().lowercase()
+        return h == "127.0.0.1" || h == "localhost" ||
+            h.startsWith("192.168.") || h.startsWith("10.") ||
+            (lanHost.isNotEmpty() && h == lanHost) ||
+            (ext.isNotEmpty() && h == ext)
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun buildWebView(): WebView {
         val wv = WebView(this).apply {
@@ -169,10 +209,13 @@ class MainActivity : Activity() {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.cacheMode = WebSettings.LOAD_NO_CACHE
-            settings.allowFileAccess = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
             @Suppress("DEPRECATION")
-            settings.allowUniversalAccessFromFileURLs = true
-            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            settings.allowFileAccessFromFileURLs = false
+            @Suppress("DEPRECATION")
+            settings.allowUniversalAccessFromFileURLs = false
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             webChromeClient = WebChromeClient()
         }
         bridge = StaffBridge(
@@ -194,6 +237,16 @@ class MainActivity : Activity() {
         )
         wv.addJavascriptInterface(bridge, "StaffBridge")
         wv.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val uri = request?.url ?: return true
+                if (isTrustedWebUri(uri)) return false
+                val scheme = uri.scheme?.lowercase().orEmpty()
+                if (scheme == "http" || scheme == "https") {
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+                }
+                return true
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 if (usingFallback && url != LOCAL_FALLBACK_URL) return
                 pageReady = true
@@ -479,7 +532,7 @@ class MainActivity : Activity() {
             setBackgroundColor(UiColors.BG_CANVAS)
         }
 
-        val barWrap = LinearLayout(this).apply {
+        settingsBarWrap = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(UiColors.BG_SURFACE)
         }
@@ -487,26 +540,48 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(56)
-            setPadding(dp(10), dp(8), dp(12), dp(8))
+            setPadding(dp(8), dp(6), dp(12), dp(6))
         }
         bar.addView(UiKit.iconButton(this, R.drawable.ic_back, "돌아가기", UiColors.TEXT_PRIMARY) {
             showSettings(false)
         })
         bar.addView(UiKit.text(this, "설정", 19.5f, UiColors.TEXT_PRIMARY, bold = true).apply {
-            setPadding(dp(6), 0, 0, 0)
+            setPadding(dp(4), 0, 0, 0)
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        barWrap.addView(bar)
-        barWrap.addView(View(this).apply {
+        (settingsBarWrap as LinearLayout).addView(bar)
+        (settingsBarWrap as LinearLayout).addView(View(this).apply {
             setBackgroundColor(UiColors.BORDER_SUBTLE)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1))
         })
-        outer.addView(barWrap)
+        outer.addView(settingsBarWrap)
 
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(32))
+            setPadding(dp(16), dp(14), dp(16), dp(32))
             clipToPadding = false
         }
+
+        // ---- 상단 상태 요약 카드 (본문 하이브리드 UI와 시각적 통일) ----
+        val summaryCard = UiKit.card(this, fill = UiColors.BG_SURFACE, stroke = UiColors.BORDER_SUBTLE).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(14)
+            }
+        }
+        val sumTop = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        settingsConnPill = UiKit.StatusPill(this)
+        settingsModeBadge = UiKit.badge(this, "", UiColors.PRIMARY_SOFT_BG, UiColors.PRIMARY_PRESSED, UiColors.PRIMARY_LIGHT)
+        sumTop.addView(UiKit.text(this, "초당예반 연결 상태", 15.5f, UiColors.TEXT_PRIMARY, bold = true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        sumTop.addView(settingsConnPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(6) })
+        sumTop.addView(settingsModeBadge)
+        summaryCard.addView(sumTop)
+        settingsSummarySub = UiKit.text(this, "", 12.5f, UiColors.TEXT_SECONDARY).apply {
+            setPadding(0, dp(6), 0, 0)
+        }
+        summaryCard.addView(settingsSummarySub)
+        col.addView(summaryCard)
 
         // ---- 초기 설정 체크리스트 카드 ----
         setupCard = UiKit.card(this, fill = UiColors.PRIMARY_SOFT_BG, stroke = UiColors.PRIMARY_LIGHT, strokeDp = 1.5f).apply {
@@ -529,12 +604,13 @@ class MainActivity : Activity() {
             return LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(6), 0, dp(6))
+                minimumHeight = dp(52)
+                setPadding(0, dp(4), 0, dp(4))
                 addView(UiKit.text(this@MainActivity, title, 14.5f, UiColors.TEXT_PRIMARY, bold = true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 if (badge != null) {
                     addView(badge, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) })
                 }
-                addView(UiKit.button(this@MainActivity, btnLabel, UiKit.ButtonStyle.OUTLINE, minHeightDp = 38, textSizeSp = 13f, onClick = onClick))
+                addView(UiKit.button(this@MainActivity, btnLabel, UiKit.ButtonStyle.OUTLINE, minHeightDp = 48, textSizeSp = 13.5f, onClick = onClick))
             }
         }
         setupCard.addView(setupItemRow("1. 알림 권한 허용", setupNotifBadge, "허용") {
@@ -641,7 +717,7 @@ class MainActivity : Activity() {
                 ctx = this,
                 labels = listOf("고급 AI 여성 음성 (자동)", "폰 기본 음성만"),
                 initialIndex = if (prefs.ttsMode == "device") 1 else 0,
-                heightDp = 44
+                heightDp = 48
             ) { idx ->
                 prefs.ttsMode = if (idx == 1) "device" else "auto"
                 presetWrap.visibility = if (prefs.ttsMode == "auto") View.VISIBLE else View.GONE
@@ -686,8 +762,8 @@ class MainActivity : Activity() {
                         text = label
                         textSize = 13.5f
                         gravity = Gravity.CENTER
-                        minimumHeight = dp(42)
-                        setPadding(dp(10), dp(8), dp(10), dp(8))
+                        minimumHeight = dp(48)
+                        setPadding(dp(10), dp(10), dp(10), dp(10))
                         isClickable = true
                         isFocusable = true
                         setOnClickListener {
@@ -719,7 +795,7 @@ class MainActivity : Activity() {
                 ctx = this,
                 labels = listOf("고급 벨", "기존 실로폰", "끔"),
                 initialIndex = chimeIdx,
-                heightDp = 44
+                heightDp = 48
             ) { idx ->
                 prefs.chimeStyle = when (idx) {
                     1 -> "xylophone"
@@ -778,7 +854,7 @@ class MainActivity : Activity() {
             voiceCard.addView(rateBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
             voiceCard.addView(
-                UiKit.button(this, "현재 목소리 · 알림음 미리 듣기", UiKit.ButtonStyle.TONAL_PRIMARY, iconRes = R.drawable.ic_volume, minHeightDp = 46, textSizeSp = 14f) {
+                UiKit.button(this, "현재 목소리 · 알림음 미리 듣기", UiKit.ButtonStyle.TONAL_PRIMARY, iconRes = R.drawable.ic_volume, minHeightDp = 48, textSizeSp = 14.5f) {
                     AlertService.instance?.speak("신규주문, 제육 2개 추가") ?: toast("먼저 알림을 켜 주세요")
                 }.apply {
                     layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -802,11 +878,11 @@ class MainActivity : Activity() {
                 }
             }
             vBtnRow.addView(
-                UiKit.button(this, "음성 엔진", UiKit.ButtonStyle.SECONDARY, minHeightDp = 44, textSizeSp = 13.5f) { pickEngine() },
+                UiKit.button(this, "음성 엔진", UiKit.ButtonStyle.SECONDARY, minHeightDp = 48, textSizeSp = 13.5f) { pickEngine() },
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             )
             vBtnRow.addView(
-                UiKit.button(this, "목소리 선택", UiKit.ButtonStyle.SECONDARY, minHeightDp = 44, textSizeSp = 13.5f) { pickVoice() },
+                UiKit.button(this, "목소리 선택", UiKit.ButtonStyle.SECONDARY, minHeightDp = 48, textSizeSp = 13.5f) { pickVoice() },
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(8) }
             )
             voiceCard.addView(vBtnRow)
@@ -827,6 +903,7 @@ class MainActivity : Activity() {
             val ownerRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(52)
             }
             val ownerTxt = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             ownerTxt.addView(UiKit.text(this, "사장님 전용 알림 듣기", 14.5f, UiColors.TEXT_PRIMARY, bold = true))
@@ -838,11 +915,12 @@ class MainActivity : Activity() {
             )
             ownerRow.addView(ownerTxt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             ownerRow.addView(
-                Switch(this).apply {
+                UiKit.styledSwitch(this).apply {
                     isChecked = prefs.ownerMode
                     setOnCheckedChangeListener { _, checked ->
                         prefs.ownerMode = checked
                         syncOwnerFeatures()
+                        refresh()
                         toast(if (checked) "사장님 전용 모드 켜짐 (발주 탭 활성화)" else "사장님 전용 모드 꺼짐 (발주 탭 숨김)")
                     }
                 }
@@ -868,7 +946,7 @@ class MainActivity : Activity() {
             extRow.addView(extPortEd, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(8) })
             body.addView(extRow)
             body.addView(
-                UiKit.button(this, "LTE 접속 주소 저장", UiKit.ButtonStyle.SECONDARY, minHeightDp = 46) {
+                UiKit.button(this, "LTE 접속 주소 저장", UiKit.ButtonStyle.SECONDARY, minHeightDp = 48) {
                     prefs.extHost = extHostEd.text.toString().trim()
                     prefs.extPort = extPortEd.text.toString().trim().toIntOrNull() ?: 0
                     prefs.activeBase = ""
@@ -891,14 +969,14 @@ class MainActivity : Activity() {
                 }
             }
             permRow.addView(
-                UiKit.button(this, "알림 허용", UiKit.ButtonStyle.OUTLINE, minHeightDp = 44, textSizeSp = 13.5f) {
+                UiKit.button(this, "알림 허용", UiKit.ButtonStyle.OUTLINE, minHeightDp = 48, textSizeSp = 13.5f) {
                     if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
                     else toast("이 폰은 따로 허용할 필요 없습니다")
                 },
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             )
             permRow.addView(
-                UiKit.button(this, "배터리 '제한 없음'", UiKit.ButtonStyle.OUTLINE, minHeightDp = 44, textSizeSp = 13.5f) {
+                UiKit.button(this, "배터리 '제한 없음'", UiKit.ButtonStyle.OUTLINE, minHeightDp = 48, textSizeSp = 13.5f) {
                     toast("배터리 → '제한 없음'을 골라 주세요")
                     startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
                 },
@@ -922,7 +1000,7 @@ class MainActivity : Activity() {
                 }
             }
             appRow.addView(
-                UiKit.button(this, "포스기 다시 찾기", UiKit.ButtonStyle.OUTLINE, minHeightDp = 44, textSizeSp = 13.5f) {
+                UiKit.button(this, "포스기 다시 찾기", UiKit.ButtonStyle.OUTLINE, minHeightDp = 48, textSizeSp = 13.5f) {
                     prefs.host = ""
                     AlertService.instance?.wake()
                     toast("포스기를 다시 찾습니다")
@@ -930,7 +1008,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             )
             appRow.addView(
-                UiKit.button(this, "화면 새로고침", UiKit.ButtonStyle.OUTLINE, minHeightDp = 44, textSizeSp = 13.5f) {
+                UiKit.button(this, "화면 새로고침", UiKit.ButtonStyle.OUTLINE, minHeightDp = 48, textSizeSp = 13.5f) {
                     showSettings(false)
                     loadStaffPage(force = true)
                     toast("화면을 최신 버전으로 다시 불러옵니다")
@@ -940,7 +1018,7 @@ class MainActivity : Activity() {
             body.addView(appRow)
 
             body.addView(
-                UiKit.button(this, "앱 업데이트 확인", UiKit.ButtonStyle.OUTLINE, minHeightDp = 44, textSizeSp = 13.5f) {
+                UiKit.button(this, "앱 업데이트 확인", UiKit.ButtonStyle.OUTLINE, minHeightDp = 48, textSizeSp = 13.5f) {
                     runUpdate()
                 }.apply {
                     layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -979,11 +1057,13 @@ class MainActivity : Activity() {
         }
         col.addView(advanced)
 
+        settingsScroll = ScrollView(this).apply {
+            isFillViewport = true
+            clipToPadding = false
+            addView(col)
+        }
         outer.addView(
-            ScrollView(this).apply {
-                isFillViewport = true
-                addView(col)
-            },
+            settingsScroll,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         )
         return outer
@@ -1020,19 +1100,51 @@ class MainActivity : Activity() {
 
     // ---------------- 알림 토글 · 소리 확인 · 상태 갱신 ----------------
 
+    private fun showIssuesSheet(issues: List<String>) {
+        UiKit.showBottomSheet(this, "연결 점검 결과", "아래 항목을 확인해 주세요.") { box, dlg ->
+            val listBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                background = UiKit.roundedBg(UiColors.WARNING_SOFT_BG, UiColors.WARNING_BORDER, dp(1), dpF(14f))
+            }
+            listBox.addView(UiKit.text(this, issues.joinToString("\n"), 14f, UiColors.TEXT_PRIMARY).apply {
+                setLineSpacing(0f, 1.4f)
+            })
+            box.addView(listBox)
+            box.addView(
+                UiKit.button(this, "확인", UiKit.ButtonStyle.PRIMARY) { dlg.dismiss() }.apply {
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(14)
+                    }
+                }
+            )
+        }
+    }
+
     private fun toggleBell() {
         if (prefs.on) {
-            if (isFinishing || isDestroyed) return
-            AlertDialog.Builder(this).setTitle("주방 알림 끄기")
-                .setMessage("알림을 끄면 주문 방송과 국/밥 알림도 함께 멈춥니다. 끌까요?")
-                .setPositiveButton("끄기") { _, _ ->
-                    prefs.on = false
-                    AlertService.stop(this)
-                    toast("알림 끔 (포스기 연결도 끊음)")
-                    refresh()
-                }
-                .setNegativeButton("유지", null)
-                .show()
+            UiKit.showBottomSheet(
+                this,
+                "주방 알림 끄기",
+                "알림을 끄면 주문 방송과 국/밥 알림도 함께 멈춥니다. 끌까요?"
+            ) { box, dlg ->
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                row.addView(
+                    UiKit.button(this, "유지", UiKit.ButtonStyle.SECONDARY) { dlg.dismiss() },
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                )
+                row.addView(
+                    UiKit.button(this, "끄기", UiKit.ButtonStyle.DANGER) {
+                        dlg.dismiss()
+                        prefs.on = false
+                        AlertService.stop(this)
+                        toast("알림 끔 (포스기 연결도 끊음)")
+                        refresh()
+                    },
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(10) }
+                )
+                box.addView(row)
+            }
         } else {
             prefs.on = true
             if (!previewMode) startAlerts()
@@ -1051,13 +1163,7 @@ class MainActivity : Activity() {
         val base = AlertService.baseUrl(prefs)
         if (!connected() || base.isEmpty()) {
             issues += "• 포스기와 연결되지 않았습니다"
-            if (!isFinishing && !isDestroyed) {
-                AlertDialog.Builder(this)
-                    .setTitle("연결 점검 결과")
-                    .setMessage("아래 항목을 확인해 주세요:\n\n" + issues.joinToString("\n"))
-                    .setPositiveButton("확인", null)
-                    .show()
-            }
+            showIssuesSheet(issues)
             return
         }
         toast("연결 상태를 확인하는 중...")
@@ -1081,15 +1187,7 @@ class MainActivity : Activity() {
                     else toast("방송 전송에 실패했습니다")
                 }
             } else {
-                handler.post {
-                    if (!isFinishing && !isDestroyed) {
-                        AlertDialog.Builder(this)
-                            .setTitle("연결 점검 결과")
-                            .setMessage("아래 항목을 확인해 주세요:\n\n" + issues.joinToString("\n"))
-                            .setPositiveButton("확인", null)
-                            .show()
-                    }
-                }
+                handler.post { showIssuesSheet(issues) }
             }
         }
     }
@@ -1103,31 +1201,49 @@ class MainActivity : Activity() {
 
     private fun refresh() {
         val s = alertStatusText()
+        val connLabel: String
+        val connDot: Int
+        val connBg: Int
+        val connTxt: Int
         when {
             !prefs.on -> {
-                statusPill.setState("꺼짐", UiColors.TEXT_MUTED, UiColors.BG_SUBTLE, UiColors.TEXT_SECONDARY)
+                connLabel = "꺼짐"; connDot = UiColors.TEXT_MUTED; connBg = UiColors.BG_SUBTLE; connTxt = UiColors.TEXT_SECONDARY
                 UiKit.updateIconButton(bellBtn, R.drawable.ic_bell_off, UiColors.TEXT_MUTED, UiColors.BG_SUBTLE, desc = "알림 꺼짐 · 눌러서 켜기")
             }
             previewMode -> {
-                statusPill.setState("Wi-Fi · 가상", UiColors.SUCCESS, UiColors.SUCCESS_SOFT_BG, UiColors.SUCCESS_TEXT)
+                connLabel = "Wi-Fi · 가상"; connDot = UiColors.SUCCESS; connBg = UiColors.SUCCESS_SOFT_BG; connTxt = UiColors.SUCCESS_TEXT
                 UiKit.updateIconButton(bellBtn, R.drawable.ic_bell, UiColors.PRIMARY, UiColors.SUCCESS_SOFT_BG, UiColors.PRIMARY_LIGHT, desc = s)
             }
             s.contains("받는 중") && s.contains("LTE") -> {
-                statusPill.setState("LTE", UiColors.LTE_DOT, UiColors.LTE_SOFT_BG, UiColors.LTE_TEXT)
+                connLabel = "LTE"; connDot = UiColors.LTE_DOT; connBg = UiColors.LTE_SOFT_BG; connTxt = UiColors.LTE_TEXT
                 UiKit.updateIconButton(bellBtn, R.drawable.ic_bell, UiColors.PRIMARY, UiColors.SUCCESS_SOFT_BG, UiColors.PRIMARY_LIGHT, desc = s)
             }
             s.contains("받는 중") -> {
-                statusPill.setState("Wi-Fi", UiColors.SUCCESS, UiColors.SUCCESS_SOFT_BG, UiColors.SUCCESS_TEXT)
+                connLabel = "Wi-Fi"; connDot = UiColors.SUCCESS; connBg = UiColors.SUCCESS_SOFT_BG; connTxt = UiColors.SUCCESS_TEXT
                 UiKit.updateIconButton(bellBtn, R.drawable.ic_bell, UiColors.PRIMARY, UiColors.SUCCESS_SOFT_BG, UiColors.PRIMARY_LIGHT, desc = s)
             }
             s.contains("찾는 중") || s.contains("시작") -> {
-                statusPill.setState("검색 중", UiColors.WARNING, UiColors.WARNING_SOFT_BG, UiColors.WARNING_TEXT)
+                connLabel = "검색 중"; connDot = UiColors.WARNING; connBg = UiColors.WARNING_SOFT_BG; connTxt = UiColors.WARNING_TEXT
                 UiKit.updateIconButton(bellBtn, R.drawable.ic_bell, UiColors.WARNING_TEXT, UiColors.WARNING_SOFT_BG, UiColors.WARNING_BORDER, desc = s)
             }
             else -> {
-                statusPill.setState("대기", UiColors.WARNING, UiColors.WARNING_SOFT_BG, UiColors.WARNING_TEXT)
+                connLabel = "대기"; connDot = UiColors.WARNING; connBg = UiColors.WARNING_SOFT_BG; connTxt = UiColors.WARNING_TEXT
                 UiKit.updateIconButton(bellBtn, R.drawable.ic_bell, UiColors.WARNING_TEXT, UiColors.WARNING_SOFT_BG, UiColors.WARNING_BORDER, desc = s)
             }
+        }
+        statusPill.setState(connLabel, connDot, connBg, connTxt)
+        if (::settingsConnPill.isInitialized) {
+            settingsConnPill.setState(connLabel, connDot, connBg, connTxt)
+            settingsModeBadge.text = if (prefs.ownerMode) "사장님 모드" else "직원 모드"
+            settingsModeBadge.setTextColor(if (prefs.ownerMode) UiColors.PRIMARY_PRESSED else UiColors.TEXT_SECONDARY)
+            settingsModeBadge.background = UiKit.roundedBg(
+                if (prefs.ownerMode) UiColors.PRIMARY_SOFT_BG else UiColors.BG_SUBTLE,
+                if (prefs.ownerMode) UiColors.PRIMARY_LIGHT else Color.TRANSPARENT,
+                if (prefs.ownerMode) dp(1) else 0,
+                dpF(999f)
+            )
+            val voiceLabel = if (prefs.ttsMode == "device") "폰 기본 음성" else "AI 음성(${prefs.ttsVoicePreset})"
+            settingsSummarySub.text = "$s  ·  $voiceLabel %.1f배".format(Locale.US, prefs.rate)
         }
         voiceText.text = "엔진: " + prefs.engine.ifEmpty { "폰 기본값" } + "  ·  목소리: " + prefs.voice.ifEmpty { "기본 한국어" }
         rateText.text = "%.1f배".format(Locale.US, prefs.rate)
@@ -1145,19 +1261,63 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun showPickerSheet(title: String, subtitle: String, items: List<String>, selectedIndex: Int, onPick: (Int) -> Unit) {
+        UiKit.showBottomSheet(this, title, subtitle, scrollable = true) { box, dlg ->
+            items.forEachIndexed { idx, label ->
+                val active = idx == selectedIndex
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = dp(50)
+                    setPadding(dp(14), dp(10), dp(14), dp(10))
+                    background = UiKit.rippleBg(
+                        fill = if (active) UiColors.PRIMARY_SOFT_BG else UiColors.BG_INPUT,
+                        stroke = if (active) UiColors.PRIMARY else UiColors.BORDER_SUBTLE,
+                        strokePx = dp(1),
+                        radiusPx = dpF(14f)
+                    )
+                    isClickable = true
+                    isFocusable = true
+                    addView(
+                        UiKit.text(
+                            this@MainActivity,
+                            label,
+                            14.5f,
+                            if (active) UiColors.PRIMARY_PRESSED else UiColors.TEXT_PRIMARY,
+                            bold = active
+                        ),
+                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    )
+                    if (active) {
+                        addView(UiKit.badge(this@MainActivity, "선택됨", UiColors.PRIMARY_LIGHT, UiColors.PRIMARY_PRESSED))
+                    }
+                    setOnClickListener {
+                        dlg.dismiss()
+                        onPick(idx)
+                    }
+                }
+                box.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    if (idx > 0) topMargin = dp(8)
+                })
+            }
+        }
+    }
+
     private fun pickEngine() {
         var t: TextToSpeech? = null
         t = TextToSpeech(this) {
             val engines = t?.engines.orEmpty()
             t?.shutdown()
             val names = listOf("폰 기본값") + engines.map { it.label }
-            if (isFinishing || isDestroyed) return@TextToSpeech
-            AlertDialog.Builder(this).setTitle("음성 엔진").setItems(names.toTypedArray()) { _, i ->
-                prefs.engine = if (i == 0) "" else engines[i - 1].name
-                prefs.voice = ""
-                AlertService.instance?.initTts()
-                refresh()
-            }.show()
+            val curIdx = if (prefs.engine.isEmpty()) 0 else (engines.indexOfFirst { it.name == prefs.engine } + 1).coerceAtLeast(0)
+            handler.post {
+                showPickerSheet("음성 엔진 선택", "AI 음성 연결이 안 될 때 사용할 폰 기본 엔진입니다.", names, curIdx) { i ->
+                    prefs.engine = if (i == 0) "" else engines[i - 1].name
+                    prefs.voice = ""
+                    AlertService.instance?.initTts()
+                    refresh()
+                }
+            }
         }
     }
 
@@ -1166,17 +1326,19 @@ class MainActivity : Activity() {
         t = TextToSpeech(this, {
             val voices = t?.voices.orEmpty().filter { it.locale.language == Locale.KOREAN.language }.sortedBy { it.name }
             t?.shutdown()
-            if (isFinishing || isDestroyed) return@TextToSpeech
-            if (voices.isEmpty()) {
-                toast("한국어 목소리가 없습니다. 음성 엔진 설정에서 한국어 음성을 내려받아 주세요")
-                return@TextToSpeech
+            handler.post {
+                if (voices.isEmpty()) {
+                    toast("한국어 목소리가 없습니다. 음성 엔진 설정에서 한국어 음성을 내려받아 주세요")
+                    return@post
+                }
+                val names = listOf("기본 한국어") + voices.map { it.name + if (it.isNetworkConnectionRequired) " (인터넷 필요)" else "" }
+                val curIdx = if (prefs.voice.isEmpty()) 0 else (voices.indexOfFirst { it.name == prefs.voice } + 1).coerceAtLeast(0)
+                showPickerSheet("한국어 목소리 선택", "현재 음성 엔진에서 지원하는 한국어 목소리 목록입니다.", names, curIdx) { i ->
+                    prefs.voice = if (i == 0) "" else voices[i - 1].name
+                    AlertService.instance?.initTts()
+                    refresh()
+                }
             }
-            val names = listOf("기본 한국어") + voices.map { it.name + if (it.isNetworkConnectionRequired) " (인터넷 필요)" else "" }
-            AlertDialog.Builder(this).setTitle("목소리").setItems(names.toTypedArray()) { _, i ->
-                prefs.voice = if (i == 0) "" else voices[i - 1].name
-                AlertService.instance?.initTts()
-                refresh()
-            }.show()
         }, prefs.engine.ifEmpty { null })
     }
 

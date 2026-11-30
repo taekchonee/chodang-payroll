@@ -12,7 +12,9 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Switch
@@ -68,17 +70,44 @@ object UiKit {
     fun dpF(ctx: Context, v: Float): Float = v * ctx.resources.displayMetrics.density
 
     fun applyLightStatusBar(activity: Activity, bgColor: Int = C.bgSurface) {
-        activity.window.statusBarColor = bgColor
+        val w = activity.window
+        w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            activity.window.insetsController?.setSystemBarsAppearance(
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
+            w.setDecorFitsSystemWindows(false)
+            w.statusBarColor = Color.TRANSPARENT
+            w.navigationBarColor = Color.TRANSPARENT
+            w.insetsController?.setSystemBarsAppearance(
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
             )
         } else {
+            w.statusBarColor = bgColor
             @Suppress("DEPRECATION")
-            activity.window.decorView.systemUiVisibility =
-                activity.window.decorView.systemUiVisibility or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            var flags = w.decorView.systemUiVisibility or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                w.navigationBarColor = C.bgCanvas
+                @Suppress("DEPRECATION")
+                flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            }
+            @Suppress("DEPRECATION")
+            w.decorView.systemUiVisibility = flags
         }
+    }
+
+    /** Android 15+ Edge-to-Edge 시스템 바 인셋을 상단 바 및 하단 스크롤 영역에 안전하게 반영 */
+    fun applyEdgeToEdgeInsets(root: View, topView: View, bottomView: View) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val topBase = intArrayOf(topView.paddingLeft, topView.paddingTop, topView.paddingRight, topView.paddingBottom)
+        val botBase = intArrayOf(bottomView.paddingLeft, bottomView.paddingTop, bottomView.paddingRight, bottomView.paddingBottom)
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            val sys = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            topView.setPadding(topBase[0] + sys.left, topBase[1] + sys.top, topBase[2] + sys.right, topBase[3])
+            bottomView.setPadding(botBase[0] + sys.left, botBase[1], botBase[2] + sys.right, botBase[3] + sys.bottom)
+            insets
+        }
+        root.requestApplyInsets()
     }
 
     fun rounded(

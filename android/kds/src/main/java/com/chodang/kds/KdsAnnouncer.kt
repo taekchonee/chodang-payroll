@@ -173,6 +173,9 @@ class KdsAnnouncer(private val ctx: Context, private val port: Int = 8080) {
                     runCatching { Thread.sleep(150) }
                 }
             }
+            if (isOrderAnnouncement(text)) {
+                playOrderChime()
+            }
             val played = playViaServerTts(text)
             if (!played) {
                 playViaLocalTts(text)
@@ -234,6 +237,46 @@ class KdsAnnouncer(private val ctx: Context, private val port: Int = 8080) {
             track.write(pcm, 0, pcm.size)
             track.play()
             Thread.sleep(280)
+            runCatching { track.stop() }
+            runCatching { track.release() }
+        }
+    }
+
+    private fun isOrderAnnouncement(text: String): Boolean =
+        text.startsWith("신규주문") || text.startsWith("추가주문") || text.startsWith("메뉴변경")
+
+    /** 주문 방송 직전 재생하는 부드러운 2음 차임 (단독 오디오 포커스 안에서 TTS와 충돌 없이 순차 재생) */
+    private fun playOrderChime() {
+        runCatching {
+            val sampleRate = 22050
+            val note1Samples = (sampleRate * 0.11).toInt()
+            val note2Samples = (sampleRate * 0.15).toInt()
+            val total = note1Samples + note2Samples
+            val pcm = ShortArray(total) { i ->
+                val isFirst = i < note1Samples
+                val localIdx = if (isFirst) i else i - note1Samples
+                val localLen = if (isFirst) note1Samples else note2Samples
+                val freq = if (isFirst) 659.25 else 880.0
+                val attack = (localIdx / (sampleRate * 0.012)).coerceAtMost(1.0)
+                val decay = Math.exp(-3.2 * localIdx / localLen)
+                val v = Math.sin(2.0 * Math.PI * freq * localIdx / sampleRate) * attack * decay * 0.28
+                (v * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            }
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(navAttrs)
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(sampleRate)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .setBufferSizeInBytes(pcm.size * 2)
+                .build()
+            track.write(pcm, 0, pcm.size)
+            track.play()
+            Thread.sleep(275)
             runCatching { track.stop() }
             runCatching { track.release() }
         }

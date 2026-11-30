@@ -56,8 +56,8 @@ button:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
   background:#E2E8F0;border-radius:14px;padding:4px;
 }
 .seg-btn{
-  flex:1;min-height:40px;border-radius:11px;
-  font-size:14px;font-weight:700;color:var(--text-2);
+  flex:1;min-height:48px;border-radius:11px;
+  font-size:14.5px;font-weight:700;color:var(--text-2);
   display:flex;align-items:center;justify-content:center;gap:4px;
   transition:background .16s,color .16s,box-shadow .16s;
   white-space:nowrap;padding:0 6px;
@@ -66,11 +66,11 @@ button:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
   background:var(--surface);color:var(--primary-dark);
   box-shadow:0 1px 4px rgba(15,23,42,.08);
 }
-.seg-sm .seg-btn{min-height:36px;font-size:13.5px}
+.seg-sm .seg-btn{min-height:48px;font-size:14px}
 
 /* 본문 컨테이너 */
-.page{padding:6px 16px 32px;max-width:640px;margin:0 auto}
-.page.has-sticky{padding-bottom:100px}
+.page{padding:6px 16px calc(32px + env(safe-area-inset-bottom));max-width:640px;margin:0 auto}
+.page.has-sticky{padding-bottom:calc(112px + env(safe-area-inset-bottom))}
 
 /* 카드 & 공통 */
 .card{
@@ -111,7 +111,7 @@ button:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
 .btn:active{transform:scale(.98)}
 .btn:disabled{opacity:.48;pointer-events:none}
 .btn-full{width:100%}
-.btn-sm{min-height:38px;padding:0 12px;font-size:13px;border-radius:11px}
+.btn-sm{min-height:48px;padding:0 14px;font-size:13.5px;border-radius:12px}
 .btn-primary{background:var(--primary);color:#fff;box-shadow:0 2px 6px rgba(13,148,136,.22)}
 .btn-primary:active{background:var(--primary-dark)}
 .btn-tonal{background:var(--primary-soft);color:var(--primary-dark)}
@@ -125,7 +125,7 @@ button:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
 .btn-row > .btn.grow-15{flex:1.4}
 .btn-row > .btn.grow-2{flex:2}
 .icon-btn{
-  width:42px;height:42px;border-radius:12px;flex-shrink:0;
+  width:48px;height:48px;border-radius:14px;flex-shrink:0;
   display:inline-flex;align-items:center;justify-content:center;
   background:var(--surface);border:1px solid var(--border);color:var(--text-2);
 }
@@ -144,7 +144,7 @@ textarea.field{resize:vertical;min-height:96px;line-height:1.5}
 
 /* 공지 배너 */
 .notice-banner{
-  display:flex;align-items:center;gap:10px;
+  display:flex;align-items:center;gap:10px;min-height:48px;
   background:var(--warn-soft);border:1px solid var(--warn-border);
   border-radius:16px;padding:11px 14px;margin-bottom:12px;cursor:pointer;
 }
@@ -161,24 +161,24 @@ textarea.field{resize:vertical;min-height:96px;line-height:1.5}
 }
 .nt-pop-item{
   display:flex;align-items:center;justify-content:space-between;gap:8px;
-  width:100%;text-align:left;padding:8px 10px;border-radius:8px;
+  width:100%;min-height:48px;text-align:left;padding:10px 12px;border-radius:8px;
   font-size:13.5px;font-weight:700;color:var(--text);background:transparent;
 }
 .nt-pop-item:active,.nt-pop-item:hover{background:var(--primary-tint);color:var(--primary-dark)}
 .nt-pop-sub{font-size:11.5px;font-weight:600;color:var(--text-3)}
 .nt-opt-row{
   display:flex;align-items:center;justify-content:space-between;gap:10px;
-  margin-top:12px;padding:10px 12px;border-radius:12px;
+  margin-top:12px;min-height:48px;padding:10px 12px;border-radius:12px;
   background:var(--primary-tint);border:1px solid var(--primary-border);
   font-size:13px;font-weight:700;color:var(--primary-dark);cursor:pointer;
 }
-.nt-opt-row input{width:18px;height:18px;accent-color:var(--primary);margin:0;flex-shrink:0}
+.nt-opt-row input{width:20px;height:20px;accent-color:var(--primary);margin:0;flex-shrink:0}
 
 /* 오늘 할 일 칩 */
 .flow{display:flex;flex-wrap:wrap;gap:8px}
 .todo-chip{
-  display:inline-flex;align-items:center;gap:4px;
-  padding:7px 12px;border-radius:999px;font-size:13.5px;
+  display:inline-flex;align-items:center;gap:4px;min-height:48px;
+  padding:8px 14px;border-radius:999px;font-size:14px;
   border:1px solid var(--border-strong);background:var(--surface);color:var(--text);
   cursor:pointer;user-select:none;
 }
@@ -288,8 +288,8 @@ textarea.field{resize:vertical;min-height:96px;line-height:1.5}
   display:flex;align-items:center;justify-content:space-between;gap:10px;
 }
 .chip-btn{
-  display:inline-flex;align-items:center;gap:4px;
-  padding:8px 13px;border-radius:999px;font-size:13.5px;font-weight:600;
+  display:inline-flex;align-items:center;gap:4px;min-height:48px;
+  padding:8px 14px;border-radius:999px;font-size:14px;font-weight:600;
   background:var(--surface);border:1px solid var(--border-strong);color:var(--text);
 }
 .chip-btn.active{background:var(--primary-soft);border-color:var(--primary);color:var(--primary-dark);font-weight:700}
@@ -360,14 +360,14 @@ input[type=range]{
 
 /* Undo 스낵바 & 토스트 */
 .undo-bar{
-  position:fixed;left:16px;right:16px;bottom:16px;z-index:60;
+  position:fixed;left:16px;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));z-index:60;
   max-width:560px;margin:0 auto;
   background:var(--dark);color:#fff;border-radius:16px;
-  padding:12px 14px;display:flex;align-items:center;gap:10px;
+  padding:6px 14px;display:flex;align-items:center;gap:10px;
   box-shadow:0 8px 24px rgba(15,23,42,.24);
 }
 .undo-msg{flex:1;font-size:14px;font-weight:600}
-.undo-act{color:#5EEAD4;font-weight:800;font-size:14px;padding:6px 10px}
+.undo-act{color:#5EEAD4;font-weight:800;font-size:14px;min-height:48px;padding:0 12px;display:inline-flex;align-items:center}
 .toast{
   position:fixed;left:50%;bottom:84px;transform:translateX(-50%);z-index:95;
   background:rgba(15,23,42,.9);color:#fff;padding:10px 16px;border-radius:999px;
@@ -2664,7 +2664,7 @@ input[type=range]{
               <div style="font-size:14.5px;font-weight:700">${esc(c.line)}</div>
               <div style="font-size:12px;color:var(--text-3);margin-top:2px">최근 ${esc(c.last)} · ${c.count}회 발주</div>
             </div>
-            <button type="button" class="btn btn-tonal btn-sm" style="flex-shrink:0;padding:0 12px;min-height:32px;font-size:12.5px">추가</button>`;
+            <button type="button" class="btn btn-tonal btn-sm" style="flex-shrink:0;padding:0 14px;min-height:48px;font-size:13.5px">추가</button>`;
           d.onclick = (e) => {
             if (e.target.closest('button')) { addDirect(c.line); return; }
             inp.value = c.line;

@@ -52,7 +52,7 @@ class RiceWidgetProvider : AppWidgetProvider() {
         }
     }
 
-    private data class PotDraw(val pct: Int, val cookingMin: Int? = null)
+    private data class PotDraw(val pct: Int, val cookingMin: Int? = null, val justDone: Boolean = false)
 
     private data class RiceState(
         val ready: Boolean,
@@ -61,6 +61,9 @@ class RiceWidgetProvider : AppWidgetProvider() {
         val potsNow: Double,
         val low: Boolean,
         val say: String,
+        val riceDoneAt: Long,
+        val riceDoneMin: Int,
+        val hasRecentDone: Boolean,
         val pots: List<PotDraw>
     )
 
@@ -128,12 +131,27 @@ class RiceWidgetProvider : AppWidgetProvider() {
             .map { items.getJSONObject(it) }
             .firstOrNull { it.optString("kind") == "rice" } ?: return null
 
-        val pots = mutableListOf<PotDraw>()
+        val started = rice.optBoolean("started", false)
+        val doneAt = rice.optLong("riceDoneAt", 0L)
+        val rawDoneMin = if (doneAt > 0L) {
+            ((System.currentTimeMillis() - doneAt) / 60_000L).toInt().coerceAtLeast(0)
+        } else {
+            rice.optInt("riceDoneMin", -1)
+        }
         val potsArr = rice.optJSONArray("pots")
+        val potPcts = mutableListOf<Int>()
         if (potsArr != null) {
             for (i in 0 until potsArr.length()) {
-                pots += PotDraw(pct = potsArr.optInt(i, 0))
+                potPcts += potsArr.optInt(i, 0)
             }
+        }
+        val lastPotIdx = potPcts.lastIndex
+        val hasRecentDone = started && rawDoneMin in 0..89 && lastPotIdx >= 0 && potPcts[lastPotIdx] >= 95
+
+        val pots = mutableListOf<PotDraw>()
+        potPcts.forEachIndexed { idx, pct ->
+            val isJustDone = hasRecentDone && idx == lastPotIdx
+            pots += PotDraw(pct = if (isJustDone) 100 else pct, justDone = isJustDone)
         }
         val cookArr = rice.optJSONArray("cooking")
         if (cookArr != null) {
@@ -144,11 +162,14 @@ class RiceWidgetProvider : AppWidgetProvider() {
 
         return RiceState(
             ready = rice.optBoolean("ready", false),
-            started = rice.optBoolean("started", false),
+            started = started,
             remain = rice.optInt("remain", 0),
             potsNow = rice.optDouble("potsNow", 0.0),
             low = rice.optBoolean("low", false),
             say = rice.optString("say", ""),
+            riceDoneAt = doneAt,
+            riceDoneMin = rawDoneMin,
+            hasRecentDone = hasRecentDone,
             pots = pots
         )
     }
@@ -234,29 +255,46 @@ class RiceWidgetProvider : AppWidgetProvider() {
             views.setTextViewText(R.id.widget_remain, "약 ${state.remain}공기")
             views.setTextViewTextSize(R.id.widget_remain, TypedValue.COMPLEX_UNIT_SP, remainSp)
             views.setTextColor(R.id.widget_remain, Color.parseColor("#DC2626"))
-            val sub = if (firstCook != null) {
-                "짓는 중 ${firstCook}분 · $timeStr"
-            } else {
-                "${"%.1f".format(Locale.US, state.potsNow)}솥 · $timeStr"
+            val sub = when {
+                firstCook != null -> "취사중 ${firstCook}분 남음 · $timeStr"
+                state.hasRecentDone -> "취사완료 ${state.riceDoneMin}분 · $timeStr"
+                else -> "${"%.1f".format(Locale.US, state.potsNow)}솥 · $timeStr"
             }
             views.setTextViewText(R.id.widget_sub, sub)
             views.setTextColor(R.id.widget_sub, Color.parseColor("#991B1B"))
         } else {
             views.setInt(R.id.widget_root, "setBackgroundResource", R.drawable.widget_bg_normal)
             views.setTextColor(R.id.widget_title, Color.parseColor("#64748B"))
-            if (firstCook != null) {
-                views.setViewVisibility(R.id.widget_badge, View.VISIBLE)
-                views.setInt(R.id.widget_badge, "setBackgroundResource", R.drawable.widget_badge_cook)
-                views.setTextViewText(R.id.widget_badge, if (compact) "${firstCook}분" else "짓는 중 ${firstCook}분")
-                views.setTextColor(R.id.widget_badge, Color.parseColor("#B45309"))
-            } else {
-                views.setViewVisibility(R.id.widget_badge, View.GONE)
+            when {
+                firstCook != null -> {
+                    views.setViewVisibility(R.id.widget_badge, View.VISIBLE)
+                    views.setInt(R.id.widget_badge, "setBackgroundResource", R.drawable.widget_badge_cook)
+                    views.setTextViewText(R.id.widget_badge, if (compact) "${firstCook}분" else "취사중 ${firstCook}분 남음")
+                    views.setTextColor(R.id.widget_badge, Color.parseColor("#B45309"))
+                }
+                state.hasRecentDone -> {
+                    views.setViewVisibility(R.id.widget_badge, View.VISIBLE)
+                    views.setInt(R.id.widget_badge, "setBackgroundResource", R.drawable.widget_badge_done)
+                    views.setTextViewText(R.id.widget_badge, if (compact) "완료 ${state.riceDoneMin}분" else "취사완료 ${state.riceDoneMin}분")
+                    views.setTextColor(R.id.widget_badge, Color.parseColor("#0F766E"))
+                }
+                else -> {
+                    views.setViewVisibility(R.id.widget_badge, View.GONE)
+                }
             }
             views.setTextViewText(R.id.widget_remain, "약 ${state.remain}공기")
             views.setTextViewTextSize(R.id.widget_remain, TypedValue.COMPLEX_UNIT_SP, remainSp)
             views.setTextColor(R.id.widget_remain, Color.parseColor("#0F172A"))
-            views.setTextViewText(R.id.widget_sub, "${"%.1f".format(Locale.US, state.potsNow)}솥 · $timeStr")
-            views.setTextColor(R.id.widget_sub, Color.parseColor("#64748B"))
+            val sub = when {
+                state.hasRecentDone && state.riceDoneMin < 15 -> "밥 저어주세요(${state.riceDoneMin}분) · $timeStr"
+                state.hasRecentDone -> "취사완료 ${state.riceDoneMin}분 지남 · $timeStr"
+                else -> "${"%.1f".format(Locale.US, state.potsNow)}솥 · $timeStr"
+            }
+            views.setTextViewText(R.id.widget_sub, sub)
+            views.setTextColor(
+                R.id.widget_sub,
+                if (state.hasRecentDone && state.riceDoneMin < 15) Color.parseColor("#0F766E") else Color.parseColor("#64748B")
+            )
         }
 
         val shownPots = state.pots.take(3)
@@ -311,7 +349,7 @@ class RiceWidgetProvider : AppWidgetProvider() {
         var x = 2 * d
         pots.forEachIndexed { idx, p ->
             val cook = p.cookingMin != null
-            val active = idx == 0 && !cook
+            val active = (idx == 0 || p.justDone) && !cook
             val body = RectF(x + 1.5f * d, topPad + 2.5f * d, x + potW - 1.5f * d, topPad + potH)
             val corner = 8 * d
 

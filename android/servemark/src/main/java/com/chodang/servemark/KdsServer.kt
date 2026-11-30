@@ -11,6 +11,12 @@ import java.net.Socket
 import java.net.SocketException
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /**
@@ -62,14 +68,19 @@ class KdsServer(
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var server: ServerSocket? = null
+    @Volatile private var httpPool: ThreadPoolExecutor? = null
     private val ttsCache = LinkedHashMap<String, CachedAudio>(TTS_CACHE_MAX_ITEMS, 0.75f, true)
     private var ttsCacheBytes = 0
     private val todos = TodoStore(app)
     @Volatile private var lastCallOwnerAt = 0L
     @Volatile private var dashTofuTemp = ""
     @Volatile private var dashCookerStatus = ""
+    @Volatile private var dashWeatherToday = ""
+    @Volatile private var dashWeatherTodayTemp = ""
     @Volatile private var dashWeather = ""
     @Volatile private var dashWeatherTemp = ""
+    @Volatile private var dashWeatherAfter = ""
+    @Volatile private var dashWeatherAfterTemp = ""
     @Volatile private var weatherFetchAt = 0L
     @Volatile private var weatherFetching = false
 
@@ -85,7 +96,7 @@ class KdsServer(
         weatherFetching = true
         thread(name = "kds-weather", isDaemon = true) {
             try {
-                val url = "https://api.open-meteo.com/v1/forecast?latitude=37.46&longitude=126.95&hourly=temperature_2m,precipitation_probability,weathercode&timezone=Asia%2FSeoul&forecast_days=2"
+                val url = "https://api.open-meteo.com/v1/forecast?latitude=37.46&longitude=126.95&hourly=temperature_2m,precipitation_probability,weathercode&timezone=Asia%2FSeoul&forecast_days=3"
                 val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 3000
@@ -103,38 +114,52 @@ class KdsServer(
                 val temps = hourly.optJSONArray("temperature_2m") ?: return@thread
                 val probs = hourly.optJSONArray("precipitation_probability") ?: return@thread
                 val codes = hourly.optJSONArray("weathercode") ?: return@thread
-                val cal = java.util.Calendar.getInstance().apply { add(java.util.Calendar.DAY_OF_YEAR, 1) }
-                val tomPrefix = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(cal.time)
-                var maxT = -99.0
-                var minT = 99.0
-                var rainHour = -1
-                var snowHour = -1
-                var cloudy = false
-                for (i in 0 until times.length()) {
-                    val ts = times.optString(i)
-                    if (!ts.startsWith(tomPrefix)) continue
-                    val hr = ts.substringAfter("T").substringBefore(":").toIntOrNull() ?: continue
-                    val t = temps.optDouble(i, 0.0)
-                    if (t > maxT) maxT = t
-                    if (t < minT) minT = t
-                    if (hr in 6..22) {
-                        val code = codes.optInt(i, 0)
-                        val prob = probs.optInt(i, 0)
-                        val isSnow = code in 71..77 || code == 85 || code == 86
-                        val isRain = code in 51..67 || code in 80..82 || code in 95..99 || prob >= 50
-                        if (isSnow && snowHour < 0) snowHour = hr
-                        else if (isRain && rainHour < 0) rainHour = hr
-                        if (code in 2..48) cloudy = true
+
+                val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+                fun summarizeDay(dayOffset: Int, prefixLabel: String): Pair<String, String> {
+                    val cal = java.util.Calendar.getInstance().apply { add(java.util.Calendar.DAY_OF_YEAR, dayOffset) }
+                    val dayPrefix = fmt.format(cal.time)
+                    var maxT = -99.0
+                    var minT = 99.0
+                    var rainHour = -1
+                    var snowHour = -1
+                    var cloudy = false
+                    for (i in 0 until times.length()) {
+                        val ts = times.optString(i)
+                        if (!ts.startsWith(dayPrefix)) continue
+                        val hr = ts.substringAfter("T").substringBefore(":").toIntOrNull() ?: continue
+                        val t = temps.optDouble(i, 0.0)
+                        if (t > maxT) maxT = t
+                        if (t < minT) minT = t
+                        if (hr in 6..22) {
+                            val code = codes.optInt(i, 0)
+                            val prob = probs.optInt(i, 0)
+                            val isSnow = code in 71..77 || code == 85 || code == 86
+                            val isRain = code in 51..67 || code in 80..82 || code in 95..99 || prob >= 50
+                            if (isSnow && snowHour < 0) snowHour = hr
+                            else if (isRain && rainHour < 0) rainHour = hr
+                            if (code in 2..48) cloudy = true
+                        }
                     }
+                    val tempRange = if (maxT > -50 && minT < 60) "${kotlin.math.round(minT).toInt()}~${kotlin.math.round(maxT).toInt()}°C" else ""
+                    val desc = when {
+                        snowHour >= 0 -> "${prefixLabel}${snowHour}시부터 눈"
+                        rainHour >= 0 -> "${prefixLabel}${rainHour}시부터 비"
+                        cloudy -> "${prefixLabel}구름·흐림"
+                        else -> "${prefixLabel}맑음"
+                    }
+                    return desc to tempRange
                 }
-                val tempRange = if (maxT > -50 && minT < 60) "${kotlin.math.round(minT).toInt()}~${kotlin.math.round(maxT).toInt()}°C" else ""
-                dashWeatherTemp = tempRange
-                dashWeather = when {
-                    snowHour >= 0 -> "내일 ${snowHour}시부터 눈"
-                    rainHour >= 0 -> "내일 ${rainHour}시부터 비"
-                    cloudy -> "내일 구름·흐림"
-                    else -> "내일 맑음"
-                }
+
+                val (tDesc, tTemp) = summarizeDay(0, "")
+                val (tmDesc, tmTemp) = summarizeDay(1, "내일 ")
+                val (aDesc, aTemp) = summarizeDay(2, "")
+                dashWeatherToday = tDesc
+                dashWeatherTodayTemp = tTemp
+                dashWeather = tmDesc
+                dashWeatherTemp = tmTemp
+                dashWeatherAfter = aDesc
+                dashWeatherAfterTemp = aTemp
                 weatherFetchAt = System.currentTimeMillis()
             } catch (_: Exception) {
             } finally {
@@ -150,15 +175,35 @@ class KdsServer(
         obj.put("todos", org.json.JSONObject(todos.listJson()).optJSONArray("items") ?: org.json.JSONArray())
         obj.put("soup", org.json.JSONObject(soup.json()))
         obj.put("dash", org.json.JSONObject()
+            .put("weatherToday", dashWeatherToday)
+            .put("weatherTodayTemp", dashWeatherTodayTemp)
             .put("weather", dashWeather)
             .put("weatherTemp", dashWeatherTemp)
+            .put("weatherAfter", dashWeatherAfter)
+            .put("weatherAfterTemp", dashWeatherAfterTemp)
             .put("tofuTemp", dashTofuTemp)
             .put("cooker", dashCookerStatus))
         return obj.toString()
     }
 
+    private fun createHttpPool(): ThreadPoolExecutor {
+        val seq = AtomicInteger(1)
+        val factory = ThreadFactory { r ->
+            Thread(r, "kds-http-${seq.getAndIncrement()}").apply { isDaemon = true }
+        }
+        return ThreadPoolExecutor(
+            6,
+            32,
+            30L,
+            TimeUnit.SECONDS,
+            LinkedBlockingQueue(64),
+            factory
+        ).apply { allowCoreThreadTimeOut(true) }
+    }
+
     fun start() {
         if (server != null) return
+        val pool = createHttpPool().also { httpPool = it }
         thread(name = "kds-server", isDaemon = true) {
             var attempt = 0
             while (server == null && attempt < 5) {
@@ -170,7 +215,16 @@ class KdsServer(
                     Diag.add("주방 화면 서버 시작 (포트 $PORT)")
                     while (!s.isClosed) {
                         val c = try { s.accept() } catch (_: SocketException) { break }
-                        thread(isDaemon = true) { runCatching { handle(c) } }
+                        try {
+                            pool.execute { runCatching { handle(c) } }
+                        } catch (_: RejectedExecutionException) {
+                            runCatching {
+                                c.use { sock ->
+                                    sock.soTimeout = 1000
+                                    send(sock, 503, "text/plain", "busy".toByteArray())
+                                }
+                            }
+                        }
                     }
                     break
                 } catch (e: Exception) {
@@ -183,7 +237,12 @@ class KdsServer(
         }
     }
 
-    fun stop() { runCatching { server?.close() }; server = null }
+    fun stop() {
+        runCatching { server?.close() }
+        server = null
+        runCatching { httpPool?.shutdownNow() }
+        httpPool = null
+    }
 
     private fun handle(c: Socket) = c.use { sock ->
         sock.soTimeout = 5000
@@ -447,7 +506,12 @@ go.onclick=()=>send(t.value);
     }
 
     private fun send(sock: Socket, code: Int, type: String, body: ByteArray) {
-        val head = "HTTP/1.1 $code ${if (code == 200) "OK" else "Not Found"}\r\n" +
+        val reason = when (code) {
+            200 -> "OK"
+            503 -> "Service Unavailable"
+            else -> "Not Found"
+        }
+        val head = "HTTP/1.1 $code $reason\r\n" +
             "Content-Type: $type\r\nContent-Length: ${body.size}\r\n" +
             "Access-Control-Allow-Origin: *\r\n" +
             "Cache-Control: no-store\r\nConnection: close\r\n\r\n"
