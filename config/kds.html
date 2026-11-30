@@ -479,99 +479,98 @@ footer{
 .notice-lbl{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:800;color:#FCD34D;margin-bottom:4px}
 .notice-lbl i{background:#F59E0B;color:#000;padding:1px 5px;border-radius:4px;font-style:normal}
 .notice-txt{font-size:15px;font-weight:700;color:#FEF3C7;line-height:1.35}
-.todo-subhdr{font-size:12px;font-weight:800;color:#94A3B8;margin-bottom:8px}
-.td-list{flex:1;min-height:0;display:flex;flex-direction:column;gap:7px;overflow:hidden}
-.td{display:flex;align-items:center;gap:10px;background:#1B2332;border:1px solid #26344A;border-radius:10px;padding:8px 12px}
-.td i{font-style:normal;font-size:11px;font-weight:800;padding:2px 7px;border-radius:6px;flex-shrink:0;background:rgba(52,211,153,.15);color:#34D399}
-.td.doing i{background:rgba(251,191,36,.15);color:#FBBF24}
-.td span{font-size:15px;font-weight:700;color:#F1F5F9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.td-more{font-size:12px;font-weight:700;color:#64748B;padding-left:4px}
+.todo-subhdr{font-size:12.5px;font-weight:800;color:#94A3B8;margin-bottom:6px}
+.td-list{flex:1;min-height:0;display:grid;grid-template-columns:repeat(2,1fr);gap:6px;align-content:start;overflow:hidden}
+.td{display:flex;align-items:center;gap:6px;background:#1B2332;border:1px solid #26344A;border-radius:8px;padding:7px 9px;min-width:0}
+.td i{font-style:normal;font-size:11px;font-weight:800;padding:2px 6px;border-radius:999px;flex-shrink:0;background:rgba(52,211,153,.16);color:#34D399}
+.td.doing i{background:rgba(251,191,36,.22);color:#FBBF24}
+.td span{font-size:13px;font-weight:700;color:#F1F5F9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.td-more{grid-column:1/-1;font-size:12px;font-weight:700;color:#64748B;padding-left:4px}
 .td-empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:#5B6779;text-align:center}
 .td-empty b{font-size:32px;line-height:1;color:#2C3A50}
 .td-empty span{font-size:14px;font-weight:800}
 
-/* 2. 국 · 공기밥 잔량 */
-.soup-list{flex:1;display:flex;flex-direction:column;justify-content:space-around;gap:8px}
+/* 2. 국 · 공기밥 잔량 (가로 3칸 벤토, 타이포그래피 최대화) */
+.soup-list{flex:1;display:grid;grid-template-columns:repeat(3,1fr);gap:8px;min-height:0}
 .soup-row{
-  background:#1B2332;border:1px solid #26344A;border-radius:14px;
-  padding:12px 14px;display:flex;align-items:center;justify-content:space-between;
+  background:#1B2332;border:1px solid #28364C;border-radius:12px;
+  padding:10px 6px 8px;display:flex;flex-direction:column;align-items:center;justify-content:space-between;text-align:center;
 }
-.soup-row.soup-warn{border-color:rgba(245,158,11,.35)}
-.soup-left{display:flex;align-items:center;gap:8px}
-.soup-name{font-size:17px;font-weight:800;color:#E2E8F0}
-.soup-subtle-badge{font-size:12px;font-weight:800;padding:2px 8px;border-radius:6px;background:rgba(245,158,11,.2);color:#FDE68A;border:1px solid rgba(245,158,11,.35)}
+.soup-row.soup-warn{border-color:rgba(245,158,11,.55);background:rgba(245,158,11,.08)}
 .soup-row.rice-danger{
-  background:linear-gradient(90deg,rgba(239,68,68,.18),#1B2332);
-  border-color:rgba(239,68,68,.5);
+  background:rgba(239,68,68,.14);border-color:#EF4444;box-shadow:0 0 14px rgba(239,68,68,.25);
 }
-.rice-alert-badge{font-size:12px;font-weight:900;padding:3px 8px;border-radius:6px;background:#F87171;color:#fff}
-.cooker-chip{font-size:12px;font-weight:800;padding:3px 8px;border-radius:6px;background:rgba(52,211,153,.18);color:#34D399;border:1px solid rgba(52,211,153,.3)}
-.cooker-chip.alert-danger{background:rgba(239,68,68,.25);color:#F87171;border-color:#F87171;font-weight:900;animation:pulse 1.5s infinite}
-.cooker-chip.cooking{background:rgba(56,189,248,.2);color:#38BDF8;border-color:rgba(56,189,248,.4)}
-.soup-val{font-family:var(--mono);font-size:24px;font-weight:900;color:#34D399}
+.soup-name{font-size:16px;font-weight:800;color:#CBD5E1;letter-spacing:-.03em}
+.soup-val{font-family:var(--mono);font-size:56px;font-weight:900;color:#fff;line-height:.95;letter-spacing:-.04em}
+.soup-val small{font-size:12px;font-weight:700;color:#94A3B8;letter-spacing:0;margin-left:1px}
 .soup-row.soup-warn .soup-val{color:#FBBF24}
 .soup-row.rice-danger .soup-val{color:#F87171}
+.mc-badge{width:100%;font-size:15px;font-weight:900;padding:6px 4px;border-radius:8px;text-align:center}
+.mc-badge.b-ok{background:rgba(16,185,129,.18);color:#34D399}
+.mc-badge.b-amber{background:rgba(245,158,11,.22);color:#FBBF24}
+.mc-badge.b-blue{background:rgba(56,189,248,.2);color:#38BDF8}
+.mc-badge.b-red{background:#EF4444;color:#fff;animation:pulse 1.5s infinite}
 
-/* 3. 실시간 매출 & Top 3 */
-.sales-top{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:12px}
-.sales-val{font-family:var(--mono);font-size:40px;font-weight:900;color:#fff;line-height:1}
-.sales-val small{font-size:18px;font-weight:700;color:#34D399;margin-left:4px}
-.sales-sub{font-size:12px;color:#94A3B8;font-weight:600}
-.rank-list{flex:1;display:flex;flex-direction:column;justify-content:space-around;gap:6px}
-.rank-row{display:flex;align-items:center;background:#1B2332;border-radius:10px;padding:7px 12px;font-size:14px;font-weight:700}
-.rank-badge{width:22px;height:22px;border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:900;margin-right:10px;flex-shrink:0}
-.rank-1 .rank-badge{background:#F59E0B;color:#000}
-.rank-2 .rank-badge{background:#94A3B8;color:#000}
-.rank-3 .rank-badge{background:#B45309;color:#fff}
-.rank-name{flex:1;color:#E2E8F0}
-.rank-qty{font-family:var(--mono);font-size:16px;font-weight:800;color:#fff}
-.rank-qty small{font-size:11px;color:#94A3B8;font-weight:600;margin-left:2px}
+/* 3. 실시간 매출 & Top 3 (가로 3칸 벤토, 타이포그래피 최대화) */
+.sales-val{font-family:var(--mono);font-size:32px;font-weight:900;color:#fff;line-height:1}
+.sales-val small{font-size:14px;font-weight:700;color:#94A3B8;margin-left:2px}
+.rank-list{flex:1;display:grid;grid-template-columns:repeat(3,1fr);gap:8px;min-height:0}
+.rank-row{
+  background:#1B2332;border:1px solid #28364C;border-radius:12px;
+  padding:8px 6px;display:flex;flex-direction:column;align-items:center;justify-content:space-between;text-align:center;
+}
+.rank-badge{font-size:14px;font-weight:900;padding:2px 12px;border-radius:999px}
+.rank-1 .rank-badge{background:rgba(250,204,21,.25);color:#FDE047}
+.rank-2 .rank-badge{background:rgba(203,213,225,.22);color:#E2E8F0}
+.rank-3 .rank-badge{background:rgba(251,146,60,.24);color:#FDBA74}
+.rank-name{font-size:20px;font-weight:900;color:#fff;line-height:1.15;letter-spacing:-.04em;word-break:keep-all}
+.rank-qty{font-family:var(--mono);font-size:38px;font-weight:900;color:#34D399;line-height:.95;letter-spacing:-.03em}
+.rank-qty small{font-size:13px;color:#CBD5E1;font-weight:700;margin-left:1px;letter-spacing:0}
 
-/* 4. 초당두부(80%) & 날씨(20%) */
+/* 4. 보온 & 날씨 (가로 2칸 벤토) */
+.bento-2{flex:1;display:grid;grid-template-columns:repeat(2,1fr);gap:10px;min-height:0}
 .tofu-hero{
-  flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;
-  background:#1B2332;border-radius:16px;padding:10px;margin-bottom:10px;
+  background:#1B2332;border:1px solid #28364C;border-radius:12px;padding:12px;
+  display:flex;flex-direction:column;align-items:center;justify-content:space-between;
 }
-.tofu-hero-title{font-size:18px;font-weight:800;color:#94A3B8;letter-spacing:.02em;margin-bottom:2px}
-.tofu-hero-temp{font-family:var(--mono);font-size:62px;font-weight:900;line-height:1;letter-spacing:-.03em}
-.tofu-hero-temp.safe{color:#34D399;text-shadow:0 0 30px rgba(52,211,153,.35)}
-.tofu-hero-temp.cold{color:#38BDF8;text-shadow:0 0 30px rgba(56,189,248,.35)}
-.tofu-hero-temp.hot{color:#F87171;text-shadow:0 0 30px rgba(248,113,113,.35)}
+.tofu-hero-title{font-size:16px;font-weight:800;color:#CBD5E1}
+.tofu-hero-temp{font-family:var(--mono);font-size:54px;font-weight:900;line-height:1;letter-spacing:-.04em}
+.tofu-hero-temp.safe{color:#34D399;text-shadow:0 0 24px rgba(52,211,153,.3)}
+.tofu-hero-temp.cold{color:#38BDF8;text-shadow:0 0 24px rgba(56,189,248,.3)}
+.tofu-hero-temp.hot{color:#F87171;text-shadow:0 0 24px rgba(248,113,113,.3)}
+.tofu-stat{width:100%;text-align:center;font-size:14px;font-weight:800;padding:6px 8px;border-radius:8px;background:rgba(16,185,129,.16);color:#34D399}
+.tofu-stat.cold{background:rgba(56,189,248,.16);color:#38BDF8}
+.tofu-stat.hot{background:rgba(248,113,113,.2);color:#F87171}
 
-.weather-slim-bar{
-  height:38px;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.2);
-  border-radius:10px;padding:0 12px;display:flex;align-items:center;justify-content:space-between;
-  flex-shrink:0;
+.weather-card{
+  background:#1B2332;border:1px solid #28364C;border-radius:12px;padding:10px 10px 12px;
+  display:flex;flex-direction:column;justify-content:space-between;align-items:center;text-align:center;
 }
-.wth-s-left{display:flex;align-items:center;gap:6px}
-.wth-s-arrow{background:none;border:none;color:#94A3B8;font-size:13px;font-weight:800;cursor:pointer;padding:2px 4px}
-.wth-s-arrow:hover{color:#fff}
-.wth-s-day{font-size:11px;font-weight:900;color:#38BDF8;background:rgba(56,189,248,.18);padding:1px 6px;border-radius:4px}
-.wth-s-desc{font-size:13px;font-weight:800;color:#fff;margin-left:2px}
-.wth-s-right{display:flex;align-items:center;gap:6px}
-.wth-s-temp{font-family:var(--mono);font-size:12px;font-weight:700;color:#94A3B8}
-.wth-s-icon{font-size:16px;line-height:1}
+.w-tabs{display:flex;gap:3px;background:#0F1520;padding:3px;border-radius:8px;width:100%}
+.w-tab{flex:1;border:none;background:none;font-size:12.5px;font-weight:800;padding:4px 0;border-radius:6px;color:#64748B;cursor:pointer}
+.w-tab.on{background:#263348;color:#fff}
+.w-main{font-family:var(--mono);font-size:34px;font-weight:900;color:#fff;line-height:1}
+.w-desc{font-size:13.5px;font-weight:800;color:#38BDF8;line-height:1.2}
 
 /* 5 & 6. 신규 기능 슬롯 */
 .empty-slot{
-  flex:1;border:2px dashed #26344A;border-radius:16px;
-  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+  flex:1;border:2px dashed #26344A;border-radius:12px;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;
   background:rgba(255,255,255,.012);
 }
-.empty-slot i{font-size:26px;color:#64748B;font-style:normal}
-.empty-slot span{font-size:16px;font-weight:800;color:#94A3B8}
-.empty-slot small{font-size:12px;font-weight:600;color:#64748B}
+.empty-slot i{font-size:26px;color:#6366F1;font-style:normal}
+.empty-slot span{font-size:15px;font-weight:800;color:#64748B}
 
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.5}}
 
 /* 세로가 낮은 화면(노트북 브라우저 등): 겹치지 않게 압축 */
 @media (max-height:640px){
   .dash-wrap{gap:10px}
-  .dc{padding:12px 14px;border-radius:16px}
+  .dc{padding:10px 12px;border-radius:14px}
   .dh{margin-bottom:8px;padding-bottom:6px}
-  .sales-val{font-size:32px}
-  .tofu-hero-temp{font-size:46px}
-  .weather-slim-bar{height:32px}
+  .soup-val{font-size:46px}
+  .rank-qty{font-size:32px}
+  .tofu-hero-temp{font-size:44px}
 }
 </style>
 </head>
@@ -755,16 +754,12 @@ document.addEventListener('click',async e=>{
   if(u){await fetch('/api/undo?id='+u.dataset.undo,{method:'POST'}).catch(()=>{});setTimeout(load,300)}
   if(e.target.closest('#nightWrap')){peekDash=true;render();return}
   if(e.target.closest('#backNight')){peekDash=false;render();return}
-  if(e.target.closest('#prevWth')){toggleWeatherDay(-1);return}
-  if(e.target.closest('#nextWth')){toggleWeatherDay(1);return}
+  const wBtn=e.target.closest('[data-wday]');
+  if(wBtn){weatherDayIdx=+wBtn.dataset.wday;render();return}
 });
 
 let peekDash=false;
-let weatherDayIdx=0;
-function toggleWeatherDay(delta){
-  weatherDayIdx=(weatherDayIdx+delta+2)%2;
-  render();
-}
+let weatherDayIdx=1; // 0:오늘, 1:내일(기본값), 2:모레
 
 function renderIdleBoard(){
   const d=new Date(now()),hm=d.getHours()*60+d.getMinutes();
@@ -780,91 +775,85 @@ function renderIdleBoard(){
   const st=state.stats||{};
   const days=['일','월','화','수','목','금','토'];
 
-  // [1행 1열] 공지 & 오늘 할 일
-  const shown=todos.slice(0,3);
+  // [1행 1열] 공지 & 오늘 할 일 (2열 그리드 자동 배치)
+  const shown=todos.slice(0,6);
   const list=todos.length?('<div class="td-list">'+shown.map(t=>'<div class="td'+(t.status==='doing'?' doing':'')+'"><i>'+(t.status==='doing'?'진행':'오늘')+'</i><span>'+esc(t.text)+'</span></div>').join('')+
-    (todos.length>3?'<div class="td-more">외 '+(todos.length-3)+'건 더</div>':'')+'</div>')
+    (todos.length>6?'<div class="td-more" data-total="'+todos.length+'">외 '+(todos.length-6)+'건 더</div>':'')+'</div>')
     :'<div class="td-empty"><b>✓</b><span>남은 할 일이 없습니다</span></div>';
   const cNoticeBox=notice
-    ?'<div class="notice-box"><div class="notice-lbl"><i>공지</i> 사장님 전달사항</div><div class="notice-txt">'+esc(notice)+'</div></div>'
-    :'<div class="notice-box" style="opacity:.6"><div class="notice-lbl"><i>공지</i> 사장님 전달사항</div><div class="notice-txt">등록된 공지사항이 없습니다.</div></div>';
-  const cTodo='<div class="dc dc-todo"><div class="dh"><div class="dh-l"><i>📢</i>공지 및 할 일</div><div class="dh-r">초당예반 연동</div></div>'+
+    ?'<div class="notice-box"><div class="notice-lbl"><i>공지</i></div><div class="notice-txt">'+esc(notice)+'</div></div>'
+    :'<div class="notice-box" style="opacity:.6"><div class="notice-lbl"><i>공지</i></div><div class="notice-txt">등록된 공지사항이 없습니다.</div></div>';
+  const cTodo='<div class="dc dc-todo"><div class="dh"><div class="dh-l"><i>📢</i>공지 및 할 일</div></div>'+
     cNoticeBox+'<div class="todo-subhdr">오늘 할 일 ('+todos.length+'건)</div>'+list+'</div>';
 
-  // [1행 2열] 국 · 공기밥 잔량 (공기밥 단독 빨간색 Alert & 밥솥 대기중 펄스)
+  // [1행 2열] 국 · 공기밥 잔량 (가로 3칸 벤토, 타이포그래피 최대화)
   const rows=soupItems.map(it=>{
     if(it.key==='rice'){
       const isCooking=(dash.cooker||'').includes('취사');
-      const isWait=!isCooking;
-      const isDanger=it.low&&isWait;
-      let badge='';
-      if(isDanger){
-        badge='<span class="rice-alert-badge">밥 지으세요</span><span class="cooker-chip alert-danger">밥솥 대기중!</span>';
-      }else if(isCooking){
-        badge='<span class="cooker-chip cooking">취사 중</span>';
-      }else if(it.low){
-        badge='<span class="rice-alert-badge">밥 지으세요</span>';
-      }else{
-        badge='<span class="cooker-chip">밥솥 '+(dash.cooker||'대기중')+'</span>';
-      }
-      const v=it.started?((it.remain||0)+'공기'):'--';
+      const isDanger=it.low&&!isCooking;
+      let badge='<div class="mc-badge b-ok">여유</div>';
+      if(isDanger) badge='<div class="mc-badge b-red">밥 지으세요</div>';
+      else if(isCooking) badge='<div class="mc-badge b-blue">취사 중</div>';
+      else if(it.low) badge='<div class="mc-badge b-amber">밥 지으세요</div>';
+      const v=it.started?((it.remain||0)+'<small>공기</small>'):'--';
       const rowCls='soup-row'+(isDanger?' rice-danger':(it.low?' soup-warn':''));
-      return '<div class="'+rowCls+'"><div class="soup-left"><span class="soup-name">공기밥</span>'+badge+'</div><div class="soup-val">'+v+'</div></div>';
+      return '<div class="'+rowCls+'"><div class="soup-name">공기밥</div><div class="soup-val">'+v+'</div>'+badge+'</div>';
     }
     const rem=it.started?(it.remain||0):'--';
     const unit=esc(it.unit||'인분');
-    const badge=it.low?'<span class="soup-subtle-badge">끓이세요</span>':'';
+    const badge=it.low?'<div class="mc-badge b-amber">끓이세요</div>':'<div class="mc-badge b-ok">여유</div>';
     const rowCls='soup-row'+(it.low?' soup-warn':'');
-    return '<div class="'+rowCls+'"><div class="soup-left"><span class="soup-name">'+esc(it.name)+'</span>'+badge+'</div><div class="soup-val">'+rem+unit+'</div></div>';
+    return '<div class="'+rowCls+'"><div class="soup-name">'+esc(it.name)+'</div><div class="soup-val">'+rem+'<small>'+unit+'</small></div>'+badge+'</div>';
   }).join('');
-  const cSoup='<div class="dc dc-soup"><div class="dh"><div class="dh-l"><i>🍲</i>국 · 공기밥 잔량</div><div class="dh-r">단순 수량 모니터링</div></div><div class="soup-list">'+rows+'</div></div>';
+  const cSoup='<div class="dc dc-soup"><div class="dh"><div class="dh-l"><i>🍲</i>국 · 공기밥 잔량</div></div><div class="soup-list">'+rows+'</div></div>';
 
   // [1행 3열] 신규 기능 슬롯 1
-  const cSlot1='<div class="dc"><div class="dh"><div class="dh-l"><i>✨</i>신규 기능 슬롯 1</div><div class="dh-r">아이디어 구상 중</div></div><div class="empty-slot"><i>➕</i><span>추후 추가 예정</span><small>새로운 기능이 준비되면 배치됩니다</small></div></div>';
+  const cSlot1='<div class="dc"><div class="dh"><div class="dh-l"><i>✨</i>신규 기능 슬롯 1</div></div><div class="empty-slot"><i>➕</i><span>추후 추가 예정</span></div></div>';
 
-  // [2행 1열] 실시간 매출 & Top 3
+  // [2행 1열] 실시간 매출 & Top 3 (가로 3칸 벤토, 타이포그래피 최대화)
   const tot=st.totalSales||0;
   const manTxt=tot>0?(tot/10000).toFixed(1):'0';
-  const cSales='<div class="dc dc-sales"><div class="dh"><div class="dh-l"><i>💰</i>실시간 매출 & 판매 Top 3</div><div class="dh-r">오늘 누적</div></div>'+
-    '<div class="sales-top"><div class="sales-val">'+manTxt+'<small>만원</small></div><div class="sales-sub">결제 + 현재 테이블</div></div>'+
+  const cSales='<div class="dc dc-sales"><div class="dh"><div class="dh-l"><i>💰</i>실시간 매출 & 판매 Top 3</div><div class="sales-val">'+manTxt+'<small>만원</small></div></div>'+
     '<div class="rank-list">'+
-      '<div class="rank-row rank-1"><span class="rank-badge">1</span><span class="rank-name">초당순두부</span><span class="rank-qty">'+(st.chodang||0)+'<small>그릇</small></span></div>'+
-      '<div class="rank-row rank-2"><span class="rank-badge">2</span><span class="rank-name">짬뽕순두부</span><span class="rank-qty">'+(st.jjamppong||0)+'<small>그릇</small></span></div>'+
-      '<div class="rank-row rank-3"><span class="rank-badge">3</span><span class="rank-name">제육불고기</span><span class="rank-qty">'+(st.jeyuk||0)+'<small>그릇</small></span></div>'+
+      '<div class="rank-row rank-1"><span class="rank-badge">1위</span><span class="rank-name">초당순두부</span><span class="rank-qty">'+(st.chodang||0)+'<small>개</small></span></div>'+
+      '<div class="rank-row rank-2"><span class="rank-badge">2위</span><span class="rank-name">짬뽕순두부</span><span class="rank-qty">'+(st.jjamppong||0)+'<small>개</small></span></div>'+
+      '<div class="rank-row rank-3"><span class="rank-badge">3위</span><span class="rank-name">제육불고기</span><span class="rank-qty">'+(st.jeyuk||0)+'<small>개</small></span></div>'+
     '</div></div>';
 
-  // [2행 2열] 초당두부(80%) & 날씨(20% 슬림바)
+  // [2행 2열] 보온 & 날씨 (가로 2칸 벤토, 오늘/내일/모레 기본값 내일)
   const tv=parseFloat(dash.tofuTemp);
-  let tfCls='safe';
+  let tfCls='safe',tfStat='적정 보온';
   if(!isNaN(tv)){
-    if(tv>70)tfCls='hot';
-    else if(tv>=60)tfCls='safe';
-    else tfCls='cold';
+    if(tv>70){tfCls='hot';tfStat='과열 주의';}
+    else if(tv>=60){tfCls='safe';tfStat='적정 보온';}
+    else{tfCls='cold';tfStat='보온 낮음';}
+  } else {
+    tfStat='대기 중';
   }
-  const w=dash.weather||'';
-  const kind=w.includes('눈')?'snow':w.includes('비')?'rain':w.includes('맑')?'sun':'cloud';
+  const wToday=dash.weatherToday||dash.weather||'맑음 · 강수 없음';
+  const wTom=(dash.weather||'').replace(/^내일\s*/,'')||'맑음 · 강수 없음';
+  const wAfter=dash.weatherAfter||'맑음 · 강수 없음';
+  const wTxt=weatherDayIdx===0?wToday:(weatherDayIdx===1?wTom:wAfter);
+  const wTemp=weatherDayIdx===0?(dash.weatherTodayTemp||dash.weatherTemp||''):(weatherDayIdx===1?(dash.weatherTemp||''):(dash.weatherAfterTemp||dash.weatherTemp||''));
+  const kind=wTxt.includes('눈')?'snow':wTxt.includes('비')?'rain':wTxt.includes('맑')?'sun':'cloud';
   const ico={snow:'❄️',rain:'☔',sun:'☀️',cloud:'☁️'}[kind];
-  const wDay=weatherDayIdx===0?'내일':'모레';
-  const wTxt=weatherDayIdx===0?(w?w.replace(/^내일\s*/,''):'맑음 · 특이사항 없음'):(dash.weatherAfter||'맑음 · 특이사항 없음');
-  const wTemp=weatherDayIdx===0?(dash.weatherTemp||''):(dash.weatherAfterTemp||dash.weatherTemp||'');
 
-  const cTofu='<div class="dc dc-tofu"><div class="dh"><div class="dh-l"><i>🌡️</i>보온 & 날씨</div><div class="dh-r">적정 60~70°C</div></div>'+
-    '<div class="tofu-hero"><div class="tofu-hero-title">초당두부</div><div class="tofu-hero-temp '+tfCls+'">'+(isNaN(tv)?'--':tv.toFixed(1))+'°C</div></div>'+
-    '<div class="weather-slim-bar">'+
-      '<div class="wth-s-left">'+
-        '<button id="prevWth" class="wth-s-arrow" type="button">◀</button>'+
-        '<span class="wth-s-day">'+wDay+'</span>'+
-        '<button id="nextWth" class="wth-s-arrow" type="button">▶</button>'+
-        '<span class="wth-s-desc">'+esc(wTxt)+'</span>'+
-      '</div>'+
-      '<div class="wth-s-right">'+
-        '<span class="wth-s-temp">'+esc(wTemp)+'</span>'+
-        '<span class="wth-s-icon">'+ico+'</span>'+
+  const cTofu='<div class="dc dc-tofu"><div class="dh"><div class="dh-l"><i>🌡️</i>보온 & 날씨</div></div>'+
+    '<div class="bento-2">'+
+      '<div class="tofu-hero"><div class="tofu-hero-title">초당두부</div><div class="tofu-hero-temp '+tfCls+'">'+(isNaN(tv)?'--':tv.toFixed(1))+'°</div><div class="tofu-stat '+tfCls+'">'+tfStat+'</div></div>'+
+      '<div class="weather-card">'+
+        '<div class="w-tabs">'+
+          '<button class="w-tab'+(weatherDayIdx===0?' on':'')+'" data-wday="0" type="button">오늘</button>'+
+          '<button class="w-tab'+(weatherDayIdx===1?' on':'')+'" data-wday="1" type="button">내일</button>'+
+          '<button class="w-tab'+(weatherDayIdx===2?' on':'')+'" data-wday="2" type="button">모레</button>'+
+        '</div>'+
+        '<div class="w-main">'+ico+' '+esc(wTemp)+'</div>'+
+        '<div class="w-desc">'+esc(wTxt)+'</div>'+
       '</div>'+
     '</div></div>';
 
   // [2행 3열] 신규 기능 슬롯 2
-  const cSlot2='<div class="dc"><div class="dh"><div class="dh-l"><i>✨</i>신규 기능 슬롯 2</div><div class="dh-r">아이디어 구상 중</div></div><div class="empty-slot"><i>➕</i><span>추후 추가 예정</span><small>새로운 기능이 준비되면 배치됩니다</small></div></div>';
+  const cSlot2='<div class="dc"><div class="dh"><div class="dh-l"><i>✨</i>신규 기능 슬롯 2</div></div><div class="empty-slot"><i>➕</i><span>추후 추가 예정</span></div></div>';
 
   return '<div class="dash-wrap">'+cTodo+cSoup+cSlot1+cSales+cTofu+cSlot2+'</div>';
 }
