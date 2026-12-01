@@ -38,7 +38,7 @@ import kotlin.concurrent.thread
 
 /**
  * 주방 태블릿 전용 앱: 포스기의 주방 화면을 전체 화면으로 계속 켜 둡니다.
- * - 화면 꺼짐 방지, 알림음은 누르지 않아도 남
+ * - 화면 표시와 홈미니 블루투스 연결 유지에 집중하며, 모든 소리/TTS 재생은 초당예반 앱이 전담
  * - 포스기 주소를 기억하고, 끊기면 같은 와이파이에서 포스기(8080 포트)를 다시 찾음
  */
 class MainActivity : Activity() {
@@ -58,7 +58,6 @@ class MainActivity : Activity() {
     private lateinit var upd: LinearLayout
     private lateinit var updText: TextView
     private val updater by lazy { Updater(this, "kitchen.apk") }
-    private val announcer by lazy { KdsAnnouncer(this, port) }
     @Volatile private var lastBtStatus = BluetoothAudioGuard.BtStatus("disconnected", "매장주방홈미니")
     private val btGuard by lazy {
         BluetoothAudioGuard(
@@ -398,7 +397,7 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {}
 
-    override fun onDestroy() { btGuard.stop(); announcer.stop(); handler.removeCallbacksAndMessages(null); super.onDestroy() }
+    override fun onDestroy() { btGuard.stop(); handler.removeCallbacksAndMessages(null); super.onDestroy() }
 
     private fun showSearchingState() {
         loadingOverlay.visibility = View.VISIBLE
@@ -424,7 +423,6 @@ class MainActivity : Activity() {
         loadingOverlay.visibility = View.GONE
         banner.visibility = View.GONE
         failCount = 0
-        announcer.start(h)
         web.loadUrl("http://$h:$port/")
     }
 

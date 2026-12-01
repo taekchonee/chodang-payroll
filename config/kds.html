@@ -680,9 +680,9 @@ function fmt(s){s=Math.max(0,Math.floor(s));return String(Math.floor(s/60)).padS
 function now(){return Date.now()+offset}
 const isKdsApp=navigator.userAgent.includes('ChodangKDS');
 function beep(){if(isKdsApp||!audio)return;if(audio.state==='suspended')audio.resume().catch(()=>{});const o=audio.createOscillator(),g=audio.createGain();o.frequency.value=880;o.connect(g);g.connect(audio.destination);g.gain.setValueAtTime(.25,audio.currentTime);g.gain.exponentialRampToValueAtTime(.001,audio.currentTime+.6);o.start();o.stop(audio.currentTime+.6)}
-function soundOn(silent){if(audio&&audio.state==='running')return;audio=audio||new (window.AudioContext||window.webkitAudioContext)();audio.resume().catch(()=>{});$('soundLbl').textContent='소리 켜짐';$('sound').classList.remove('off');if(!silent&&!isKdsApp)beep()}
-$('sound').onclick=()=>soundOn(false);document.addEventListener('pointerdown',()=>soundOn(false),{once:true});
-if(isKdsApp){soundOn(true);$('sound').style.display='none'}
+function soundOn(silent){if(isKdsApp)return;if(audio&&audio.state==='running')return;audio=audio||new (window.AudioContext||window.webkitAudioContext)();audio.resume().catch(()=>{});$('soundLbl').textContent='소리 켜짐';$('sound').classList.remove('off');if(!silent)beep()}
+$('sound').onclick=()=>soundOn(false);if(!isKdsApp)document.addEventListener('pointerdown',()=>soundOn(false),{once:true});
+if(isKdsApp){$('sound').style.display='none'}
 let curBtState='';
 window.setKdsBtStatus=function(st,name){
   const el=$('btPill'),txt=$('btPillText');
@@ -737,7 +737,7 @@ async function load(){
     seen=sigs;
   }catch(e){}
 }
-function alarm(){if(!audio)return;if(audio.state==='suspended')audio.resume().catch(()=>{});[0,.25,.5].forEach(d=>{const o=audio.createOscillator(),g=audio.createGain();o.type='square';o.frequency.value=440;o.connect(g);g.connect(audio.destination);const t=audio.currentTime+d;g.gain.setValueAtTime(.18,t);g.gain.exponentialRampToValueAtTime(.001,t+.2);o.start(t);o.stop(t+.2)})}
+function alarm(){if(isKdsApp||!audio)return;if(audio.state==='suspended')audio.resume().catch(()=>{});[0,.25,.5].forEach(d=>{const o=audio.createOscillator(),g=audio.createGain();o.type='square';o.frequency.value=440;o.connect(g);g.connect(audio.destination);const t=audio.currentTime+d;g.gain.setValueAtTime(.18,t);g.gain.exponentialRampToValueAtTime(.001,t+.2);o.start(t);o.stop(t+.2)})}
 
 function kindTag(t,rank){
   if(t.voided)return'<span class="tag tag-void">주문 취소</span>';
