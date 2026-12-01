@@ -52,6 +52,7 @@ class KdsServer(
     private val setShorts: (String) -> Boolean,
     private val getTtsRate: () -> Float = { 1.2f },
     private val setTtsRate: (Float) -> Unit = {},
+    private val voiceOrder: VoiceOrderRunner? = null,
     private val onChange: () -> Unit
 ) {
 
@@ -346,8 +347,75 @@ class KdsServer(
                 }
             }
             method == "POST" && path == "/api/cook" && id != null -> {
-                main.post { kitchen.cook(id, System.currentTimeMillis()); Diag.add("주방 조리완료: $id"); onChange() }
+                main.post {
+                    val table = kitchen.cook(id, System.currentTimeMillis())
+                    Diag.add("주방 조리완료: $id${if (table != null) " ($table)" else ""}")
+                    if (table != null) {
+                        val msg = formatTableReadyMsg(table)
+                        announcer.say(msg, mini = false, phones = true, target = "server")
+                    }
+                    onChange()
+                }
                 send(sock, 200, "application/json", "{\"ok\":true}".toByteArray())
+            }
+            method == "POST" && path == "/api/cook_voice" -> {
+                val raw = q("data").orEmpty()
+                val reqObj = runCatching { org.json.JSONObject(raw) }.getOrNull()
+                val table = reqObj?.optString("table", "")?.trim().orEmpty()
+                val mode = reqObj?.optString("mode", "all")?.trim().orEmpty().ifEmpty { "all" }
+                val menusArr = reqObj?.optJSONArray("menus")
+                val menus = mutableListOf<String>()
+                if (menusArr != null) {
+                    for (i in 0 until menusArr.length()) {
+                        menusArr.optString(i).trim().takeIf { it.isNotEmpty() }?.let { menus += it }
+                    }
+                }
+                if (table.isEmpty()) {
+                    send(sock, 200, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"테이블 번호가 없습니다.\"}".toByteArray())
+                } else {
+                    var res: Kitchen.CookVoiceResult? = null
+                    val latch = java.util.concurrent.CountDownLatch(1)
+                    main.post {
+                        val r = kitchen.cookByVoice(table, mode, menus, System.currentTimeMillis())
+                        res = r
+                        if (r.ok) {
+                            Diag.add("음성 조리완료($mode): $table 완료=${r.cookedItems} 남음=${r.remainingItems}")
+                            val tblPrefix = formatTablePrefix(table)
+                            val serverMsg = when {
+                                r.remainingItems.isEmpty() -> formatTableReadyMsg(table)
+                                mode == "exclude" && menus.isNotEmpty() -> {
+                                    val ex = menus.joinToString(", ") { shortVoiceMenu(it) }
+                                    "$tblPrefix, $ex 빼고 음식 나왔습니다."
+                                }
+                                else -> {
+                                    val doneTxt = r.cookedItems.entries.joinToString(", ") { (k, v) ->
+                                        if (v > 1) "${shortVoiceMenu(k)} $v" else shortVoiceMenu(k)
+                                    }
+                                    "$tblPrefix, $doneTxt 나왔습니다."
+                                }
+                            }
+                            announcer.say(serverMsg, mini = false, phones = true, target = "server")
+                            onChange()
+                        } else {
+                            Diag.add("음성 조리완료 실패($table): ${r.error}")
+                        }
+                        latch.countDown()
+                    }
+                    runCatching { latch.await(2000, java.util.concurrent.TimeUnit.MILLISECONDS) }
+                    val r = res
+                    val out = if (r != null && r.ok) {
+                        val rem = r.remainingItems.keys.joinToString(", ") { shortVoiceMenu(it) }
+                        org.json.JSONObject()
+                            .put("ok", true)
+                            .put("partial", r.remainingItems.isNotEmpty())
+                            .put("remaining", rem)
+                    } else {
+                        org.json.JSONObject()
+                            .put("ok", false)
+                            .put("error", r?.error ?: "처리 시간 초과")
+                    }
+                    send(sock, 200, "application/json; charset=utf-8", out.toString().toByteArray())
+                }
             }
             method == "POST" && path == "/api/undo" && id != null -> {
                 main.post { kitchen.undo(id); Diag.add("주방 되돌리기: $id"); onChange() }
@@ -411,10 +479,11 @@ class KdsServer(
                 send(sock, 200, "text/html; charset=utf-8", sayPage().toByteArray())
             method == "POST" && path == "/api/say" -> {
                 val t = q("text")?.trim().orEmpty().take(200)
-                val to = q("to") ?: "both"   // both / mini / phones / owner
+                val to = q("to") ?: "both"   // both / mini / phones / owner / server
                 if (t.isNotEmpty()) {
                     when (to) {
                         "owner" -> announcer.say(t, mini = false, phones = true, target = "owner")
+                        "server" -> announcer.say(t, mini = false, phones = true, target = "server")
                         "phones" -> announcer.say(t, mini = false, phones = true, target = "phones")
                         "mini" -> announcer.say(t, mini = true, phones = false, target = "mini")
                         else -> announcer.say(t, mini = true, phones = true, target = "all")
@@ -475,6 +544,25 @@ class KdsServer(
             method == "POST" && path == "/api/todos/delete" -> {
                 val id = q("id").orEmpty()
                 send(sock, 200, "application/json; charset=utf-8", todos.delete(id).toByteArray())
+            }
+            method == "POST" && path == "/api/voice_order" -> {
+                val runner = voiceOrder
+                val data = q("data").orEmpty()
+                if (runner == null) {
+                    send(sock, 200, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"음성주문 기능 비활성\"}".toByteArray())
+                } else {
+                    val (ok, idleNow, err) = runner.enqueueJson(data)
+                    val out = org.json.JSONObject().put("ok", ok).put("idle", idleNow).put("error", err)
+                    send(sock, 200, "application/json; charset=utf-8", out.toString().toByteArray())
+                }
+            }
+            method == "GET" && path == "/api/voice_order/status" -> {
+                val body = voiceOrder?.statusJson() ?: "{\"executing\":false,\"queueSize\":0,\"idle\":false}"
+                send(sock, 200, "application/json; charset=utf-8", body.toByteArray())
+            }
+            method == "POST" && path == "/api/voice_order/cancel" -> {
+                voiceOrder?.cancelAll()
+                send(sock, 200, "application/json; charset=utf-8", "{\"ok\":true}".toByteArray())
             }
             else -> send(sock, 404, "text/plain", "not found".toByteArray())
         }
@@ -548,6 +636,36 @@ try{const r=await fetch('/api/say?text='+encodeURIComponent(x)+'&to='+to,{method
 if(r.ok){m.textContent='보냄: '+x;t.value=''}else{m.textContent='실패'}}catch(e){m.textContent='실패 (매장 와이파이인지 확인)'}finally{go.disabled=false}}
 go.onclick=()=>send(t.value);
 </script></body></html>"""
+    }
+
+    private fun formatTablePrefix(table: String): String = when {
+        table.startsWith("포장") -> {
+            val num = table.removePrefix("포장").trim()
+            if (num.isNotEmpty()) "포장 ${num}번" else "포장"
+        }
+        table.all { it.isDigit() } -> "${table}번 테이블"
+        else -> "${table} 테이블"
+    }
+
+    private fun formatTableReadyMsg(table: String): String = when {
+        table.startsWith("포장") -> "${formatTablePrefix(table)} 음식 나왔습니다."
+        else -> "${formatTablePrefix(table)} 음식 나왔습니다."
+    }
+
+    private fun shortVoiceMenu(name: String): String {
+        val clean = name.trim()
+        return when {
+            clean.contains("초당순두부") -> "초당"
+            clean.contains("짬뽕순두부") -> "짬뽕"
+            clean.contains("제육") -> "제육"
+            clean.contains("열무") -> "열무"
+            clean.contains("한우미역국") -> "한미"
+            clean.contains("전복미역국") -> "전미"
+            clean.contains("황태") -> "황태"
+            clean.contains("손두부김치") -> "손두부김치"
+            clean.contains("지평막걸리") -> "막걸리"
+            else -> clean
+        }
     }
 
     private fun send(sock: Socket, code: Int, type: String, body: ByteArray) {

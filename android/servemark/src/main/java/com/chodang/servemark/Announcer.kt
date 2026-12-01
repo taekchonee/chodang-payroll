@@ -23,7 +23,7 @@ class Announcer(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("announce", Context.MODE_PRIVATE)
     private val main = Handler(Looper.getMainLooper())
     private val net = Executors.newSingleThreadExecutor()
-    private val pending = LinkedHashMap<String, MutableList<String>>()
+    private val pending = LinkedHashMap<String, MutableList<Pair<String, Boolean>>>()
 
     var enabled: Boolean
         get() = prefs.getBoolean("on", true)
@@ -33,20 +33,25 @@ class Announcer(context: Context) {
         set(v) { prefs.edit().putString("url", v).apply() }
 
     /** 이벤트 문구를 잠깐 모아 한 문장으로 (같은 문구가 겹치면 한 번만): "신규주문, 제육 2개 추가" */
-    fun event(part: String) = main.post {
+    fun event(part: String, isMenuShort: Boolean = false) = main.post {
         val list = pending.getOrPut("") { mutableListOf() }
         if (list.isEmpty()) main.postDelayed({ flush() }, MERGE_MS)
-        if (part !in list) list += part
+        if (list.none { it.first == part && it.second == isMenuShort }) list += (part to isMenuShort)
     }
 
     private fun flush() {
         val parts = pending.remove("") ?: return
-        if (parts.isNotEmpty()) say(parts.joinToString(", "))
+        if (parts.isEmpty()) return
+        val baseText = parts.filter { !it.second }.map { it.first }.joinToString(", ")
+        val fullText = parts.map { it.first }.joinToString(", ")
+        val primary = baseText.ifEmpty { fullText }
+        val withMenu = if (fullText != primary) fullText else ""
+        if (primary.isNotEmpty()) say(primary, textWithMenu = withMenu)
     }
 
     // ---------------- 직원 폰 (매장 와이파이로 문장만 받아 폰 자체 음성으로 읽음) ----------------
 
-    private data class LogEntry(val seq: Long, val text: String, val target: String = "all")
+    private data class LogEntry(val seq: Long, val text: String, val target: String = "all", val textWithMenu: String = "")
     private val lock = Object()
     private var seq = 0L
     private val log = ArrayDeque<LogEntry>()
@@ -66,7 +71,9 @@ class Announcer(context: Context) {
         phones[ip] = System.currentTimeMillis()
         val items = JSONArray()
         log.filter { it.seq > since }.forEach {
-            items.put(JSONObject().put("seq", it.seq).put("text", it.text).put("target", it.target))
+            val obj = JSONObject().put("seq", it.seq).put("text", it.text).put("target", it.target)
+            if (it.textWithMenu.isNotEmpty()) obj.put("textWithMenu", it.textWithMenu)
+            items.put(obj)
         }
         JSONObject().put("seq", seq).put("items", items)
     }
@@ -77,10 +84,11 @@ class Announcer(context: Context) {
         phones.values.count { now - it < 90_000 }
     }
 
-    /** 문장 그대로 방송: phones=직원 폰, mini=홈미니(KDS 태블릿 BT + HA 웹훅), target=all|mini|phones|owner */
-    fun say(text: String, mini: Boolean = true, phones: Boolean = true, target: String = "all") {
+    /** 문장 그대로 방송: phones=직원 폰, mini=홈미니(KDS 태블릿 BT + HA 웹훅), target=all|mini|phones|owner|server */
+    fun say(text: String, mini: Boolean = true, phones: Boolean = true, target: String = "all", textWithMenu: String = "") {
         val effectiveTarget = when {
             target == "owner" -> "owner"
+            target == "server" -> "server"
             mini && phones -> "all"
             mini && !phones -> "mini"
             !mini && phones -> "phones"
@@ -88,13 +96,14 @@ class Announcer(context: Context) {
         }
         if (phones || mini) synchronized(lock) {
             seq++
-            log.addLast(LogEntry(seq, text, effectiveTarget))
+            log.addLast(LogEntry(seq, text, effectiveTarget, textWithMenu))
             while (log.size > 50) log.removeFirst()
             lock.notifyAll()
         }
         if (!mini || !enabled) {
             val label = when (effectiveTarget) {
                 "owner" -> "사장님만"
+                "server" -> "서버(홀)만"
                 "mini" -> "홈미니만(KDS)"
                 "phones" -> "폰만"
                 else -> "전체(KDS·폰)"

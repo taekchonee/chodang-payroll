@@ -62,11 +62,14 @@ class ServeService : AccessibilityService() {
         private set
     lateinit var busy: BusyMonitor
         private set
+    lateinit var voiceOrder: VoiceOrderRunner
+        private set
     private var kds: KdsServer? = null
     private lateinit var wm: WindowManager
     private var overlay: OverlayView? = null
     private var visibleTables: List<Table> = emptyList()
     private var targetVisible = false
+    @Volatile private var lastUserTouchAt = 0L
     private val scanRunnable = Runnable { scan() }
     private var soupTicks = 0
     private val ticker = object : Runnable {
@@ -86,10 +89,21 @@ class ServeService : AccessibilityService() {
         kitchen = Kitchen(this)
         announcer = Announcer(this)
         kitchen.announce = { announcer.event(it) }
+        kitchen.announceMenuPart = { announcer.event(it, isMenuShort = true) }
         kitchen.announceMenu = { marks.announceMenu }
         kitchen.menuShort = { name -> RemoteConfig.menuShort(name, customShorts()) }
         soup = Soup(this).also { it.announce = { t -> announcer.event(t) } }
         busy = BusyMonitor()
+        voiceOrder = VoiceOrderRunner(
+            service = this,
+            isPosIdle = { isPosIdle() },
+            isEasySaleOpen = { lastWindowClass.endsWith("EasySale") },
+            currentEasySaleTable = { root -> currentEasySaleTable(root) },
+            findTableCellNode = { root, tbl -> findTableCellNode(root, tbl) },
+            targetPackage = { marks.targetPackage },
+            announcer = announcer,
+            onVisualChange = { overlay?.invalidate() }
+        )
         kds = KdsServer(this, kitchen, announcer, soup, busy,
             getMenu = { marks.announceMenu },
             setMenu = { on -> marks.announceMenu = on; Diag.add("신규주문 메뉴 읽기: ${if (on) "켬" else "끔"}") },
@@ -110,7 +124,8 @@ class ServeService : AccessibilityService() {
                 val clamped = r.coerceIn(0.5f, 2.0f)
                 marks.ttsRate = clamped
                 Diag.add("공통 음성 속도: ${"%.1f".format(java.util.Locale.US, clamped)}배")
-            }
+            },
+            voiceOrder = voiceOrder
         ) { overlay?.invalidate() }.also { it.start() }
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         serviceInfo = serviceInfo.apply {
@@ -132,6 +147,7 @@ class ServeService : AccessibilityService() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        if (::voiceOrder.isInitialized) voiceOrder.stop()
         kds?.stop()
         overlay?.let { runCatching { wm.removeView(it) } }
         overlay = null
@@ -159,6 +175,13 @@ class ServeService : AccessibilityService() {
         if (e.eventType != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
             Diag.add(describe(e))
             overlay?.invalidate()
+        }
+        val isHumanActivity = e.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+            e.eventType == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED ||
+            e.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START ||
+            e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        if (isHumanActivity && (!::voiceOrder.isInitialized || !voiceOrder.isExecuting)) {
+            lastUserTouchAt = System.currentTimeMillis()
         }
 
         if (e.eventType == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED) onLongPress(e)
@@ -563,6 +586,45 @@ class ServeService : AccessibilityService() {
         handler.post(closeOrderScreen)
     }
 
+    private fun isPosIdle(): Boolean {
+        val now = System.currentTimeMillis()
+        if (!targetVisible || visibleTables.size < 5) return false
+        if (lastWindowClass.endsWith("EasySale") || lastWindowClass.contains("AlertDialog")) return false
+        if (now < closeDeadline) return false
+        return now - lastUserTouchAt >= 4_000L
+    }
+
+    private fun currentEasySaleTable(root: AccessibilityNodeInfo): String? {
+        val tableNode = root.findAccessibilityNodeInfosByText("/")
+            .firstOrNull { saleTableText.containsMatchIn(it.text?.toString() ?: "") } ?: return null
+        val m = saleTableText.find(tableNode.text?.toString() ?: "") ?: return null
+        return if (m.groupValues[1] == "포장") "포장" + m.groupValues[2] else m.groupValues[2]
+    }
+
+    private fun findTableCellNode(root: AccessibilityNodeInfo, targetLabel: String): AccessibilityNodeInfo? {
+        val candidates = mutableListOf<Pair<AccessibilityNodeInfo, Rect>>()
+        fun walk(n: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 40) return
+            val texts = mutableListOf<String>()
+            collectTexts(n, texts, 0)
+            val label = texts.firstOrNull { TABLE_LABEL.matches(it) }
+            val isCell = label != null && (n.isClickable || n.isLongClickable) && texts.count { TABLE_LABEL.matches(it) } == 1
+            if (isCell) {
+                if (label == targetLabel) {
+                    val r = Rect().also { n.getBoundsInScreen(it) }
+                    if (r.width() > 20 && r.height() > 20) {
+                        candidates += n to r
+                        return
+                    }
+                }
+                return
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, depth + 1) }
+        }
+        walk(root, 0)
+        return candidates.maxByOrNull { (_, r) -> r.width().toLong() * r.height() }?.first
+    }
+
     private fun findTables(n: AccessibilityNodeInfo, out: MutableList<Table>, depth: Int) {
         if (depth > 40) return
         val texts = mutableListOf<String>()
@@ -746,6 +808,19 @@ class ServeService : AccessibilityService() {
                     drawTableHighlight(c, r, stroke, fill, "서빙완료")
                 }
                 if (visibleTables.size >= 5) drawQueue(c)
+            }
+            if (::voiceOrder.isInitialized) {
+                val msg = voiceOrder.overlayBannerText()
+                if (msg.isNotEmpty()) {
+                    val tw = boxText.measureText(msg) + 34 * d
+                    val bh = 38 * d
+                    val cx = width / 2f
+                    val br = RectF(cx - tw / 2f, 10 * d, cx + tw / 2f, 10 * d + bh)
+                    boxFill.color = Color.parseColor(if (voiceOrder.isExecuting) "#E60D9488" else "#E61D4ED8")
+                    c.drawRoundRect(br, bh / 2f, bh / 2f, boxFill)
+                    c.drawRoundRect(br, bh / 2f, bh / 2f, boxBorder)
+                    c.drawText(msg, br.centerX(), textCenterY(br.centerY(), boxText), boxText)
+                }
             }
             if (marks.diagOverlay) {
                 val lines = listOf(Diag.lastScan.take(70)) + Diag.recent(6).map { it.take(70) }

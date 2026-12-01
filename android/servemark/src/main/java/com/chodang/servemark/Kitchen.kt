@@ -145,10 +145,11 @@ class Kitchen(context: Context) {
             .put("topMenus", topArr)
     }
 
-    /** 주방 방송 연결 (테이블, 문장 조각) / (전체 문장) */
     /** 주방 방송 연결: 짧은 이벤트 문구 하나씩 (예: "신규주문", "제육 2개 추가") */
     var announce: ((String) -> Unit)? = null
-    /** 신규주문 시 메뉴 첫 글자 반복 읽기 여부 */
+    /** 신규주문 메뉴 축약어 별도 전달 (각 직원 앱이 기기별 설정에 따라 합쳐 읽음) */
+    var announceMenuPart: ((String) -> Unit)? = null
+    /** 신규주문 시 메뉴 첫 글자 반복 읽기 여부 (구버전 호환용) */
     var announceMenu: () -> Boolean = { false }
     /** 메뉴 이름 → 방송할 축약어 */
     var menuShort: (String) -> String = { RemoteConfig.menuShort(it) }
@@ -193,12 +194,15 @@ class Kitchen(context: Context) {
         if (needsCooking(items)) {
             tickets += Ticket(nextId++, table, LinkedHashMap(items), "new", now)
             ev("new")
-            if (announceMenu()) {
-                val chars = items.filterKeys { forKitchen(it) }.entries.flatMap { (name, q) ->
-                    val ch = menuShort(name)
-                    if (ch.isEmpty() || q <= 0) emptyList() else List(minOf(q, 10)) { ch }
-                }
-                if (chars.isNotEmpty()) announce?.invoke(chars.joinToString(", "))
+            val chars = items.filterKeys { forKitchen(it) }.entries.flatMap { (name, q) ->
+                val ch = menuShort(name)
+                if (ch.isEmpty() || q <= 0) emptyList() else List(minOf(q, 10)) { ch }
+            }
+            if (chars.isNotEmpty()) {
+                val joined = chars.joinToString(", ")
+                val menuCb = announceMenuPart
+                if (menuCb != null) menuCb(joined)
+                else if (announceMenu()) announce?.invoke(joined)
             }
             batchCheck(table, items)
         }
@@ -339,12 +343,96 @@ class Kitchen(context: Context) {
 
     // ---------------- 주방에서 누름 ----------------
 
-    @Synchronized fun cook(id: Long, now: Long) {
-        tickets.firstOrNull { it.id == id && it.cooked == 0L && it.voided == 0L }?.let {
-            unserved.remove(it.table)
-            it.cooked = now
-            save()
+    data class CookVoiceResult(
+        val ok: Boolean,
+        val table: String,
+        val cookedItems: Map<String, Int>,
+        val remainingItems: Map<String, Int>,
+        val error: String = ""
+    )
+
+    private fun menuMatchesAny(itemName: String, targets: List<String>): Boolean {
+        val normItem = itemName.replace(" ", "")
+        return targets.any { t ->
+            val nt = t.replace(" ", "")
+            nt.isNotEmpty() && (normItem.contains(nt) || nt.contains(normItem))
         }
+    }
+
+    /**
+     * 주방 직원 음성 조리완료 처리.
+     * - mode = "all": 해당 테이블의 미완료 티켓 전체 조리완료
+     * - mode = "exclude": menus에 해당하는 메뉴만 남기고 나머지 전부 조리완료 (티켓 자동 분할)
+     * - mode = "only": menus에 해당하는 메뉴만 조리완료하고 나머지는 유지 (티켓 자동 분할)
+     */
+    @Synchronized fun cookByVoice(table: String, mode: String, menus: List<String>, now: Long): CookVoiceResult {
+        val open = tickets.filter { it.table == table && it.cooked == 0L && it.voided == 0L && it.served == 0L }
+        if (open.isEmpty()) {
+            return CookVoiceResult(false, table, emptyMap(), emptyMap(), "조리 대기 중인 주문이 없습니다.")
+        }
+        val totalCooked = LinkedHashMap<String, Int>()
+        val totalRemaining = LinkedHashMap<String, Int>()
+
+        if (mode == "all" || menus.isEmpty()) {
+            unserved.remove(table)
+            open.forEach { t ->
+                t.cooked = now
+                t.items.forEach { (k, v) -> if (forKitchen(k)) totalCooked[k] = (totalCooked[k] ?: 0) + v }
+            }
+            save()
+            return CookVoiceResult(true, table, totalCooked, emptyMap())
+        }
+
+        val toAdd = mutableListOf<Ticket>()
+        open.forEach { t ->
+            val doneMap = LinkedHashMap<String, Int>()
+            val keepMap = LinkedHashMap<String, Int>()
+            t.items.forEach { (k, v) ->
+                val matched = menuMatchesAny(k, menus)
+                val isCooked = if (mode == "exclude") !matched else matched
+                if (isCooked) doneMap[k] = v else keepMap[k] = v
+            }
+            if (doneMap.isEmpty()) {
+                keepMap.forEach { (k, v) -> if (forKitchen(k)) totalRemaining[k] = (totalRemaining[k] ?: 0) + v }
+                return@forEach
+            }
+            doneMap.forEach { (k, v) -> if (forKitchen(k)) totalCooked[k] = (totalCooked[k] ?: 0) + v }
+            keepMap.forEach { (k, v) -> if (forKitchen(k)) totalRemaining[k] = (totalRemaining[k] ?: 0) + v }
+
+            if (keepMap.isEmpty() || !needsCooking(keepMap)) {
+                unserved.remove(table)
+                t.cooked = now
+            } else {
+                // 완료된 메뉴는 별도 cooked 티켓으로 분리하고, 남은 메뉴는 원래 미완료 티켓에 유지
+                toAdd += Ticket(
+                    id = nextId++,
+                    table = t.table,
+                    items = doneMap,
+                    kind = t.kind,
+                    created = t.created,
+                    cooked = now,
+                    movedFrom = t.movedFrom
+                )
+                t.items.clear()
+                t.items.putAll(keepMap)
+                t.adds.removeAll { it.name !in keepMap }
+            }
+        }
+        if (totalCooked.isEmpty()) {
+            val msg = if (mode == "exclude") "제외한 메뉴 외에 완료할 메뉴가 없습니다." else "해당 메뉴를 주문에서 찾지 못했습니다."
+            return CookVoiceResult(false, table, emptyMap(), totalRemaining, msg)
+        }
+        tickets.addAll(toAdd)
+        save()
+        return CookVoiceResult(true, table, totalCooked, totalRemaining)
+    }
+
+    @Synchronized fun cook(id: Long, now: Long): String? {
+        val t = tickets.firstOrNull { it.id == id && it.cooked == 0L && it.voided == 0L } ?: return null
+        unserved.remove(t.table)
+        t.cooked = now
+        save()
+        return t.table
     }
 
     @Synchronized fun undo(id: Long) {

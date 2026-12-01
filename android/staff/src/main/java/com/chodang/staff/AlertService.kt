@@ -71,6 +71,8 @@ class AlertService : Service() {
     private var tts: TextToSpeech? = null
     @Volatile private var ttsReady = false
     private var mediaPlayer: MediaPlayer? = null
+    lateinit var voiceOrder: VoiceOrderController
+        private set
 
     private val netCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = wake()
@@ -88,20 +90,53 @@ class AlertService : Service() {
         if (Build.VERSION.SDK_INT >= 26) {
             nm.createNotificationChannel(NotificationChannel(CH, "초당예반 주방 알림", NotificationManager.IMPORTANCE_LOW))
         }
-        val n = notification("시작하는 중…")
-        if (Build.VERSION.SDK_INT >= 34) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        else startForeground(1, n)
+        startForegroundSafe("시작하는 중…")
         cm.registerDefaultNetworkCallback(netCallback)
         initTts()
+        voiceOrder = VoiceOrderController(
+            ctx = this,
+            prefs = prefs,
+            speakFn = { msg -> speak(msg) },
+            stopSpeakFn = { stopSpeaking() },
+            logFn = { msg -> sendLog(msg) }
+        )
+        voiceOrder.syncActivation()
         running = true
         thread(name = "alert-loop", isDaemon = true) { loop() }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int { wake(); return START_STICKY }
+    private fun startForegroundSafe(text: String) {
+        val n = notification(text)
+        if (Build.VERSION.SDK_INT >= 34) {
+            val hasMic = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            val fgsType = if (prefs.isVoiceCmdActive && hasMic) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            }
+            runCatching { startForeground(1, n, fgsType) }
+                .onFailure { startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) }
+        } else {
+            startForeground(1, n)
+        }
+    }
+
+    fun syncRoleAndVoice() {
+        if (::voiceOrder.isInitialized) voiceOrder.syncActivation()
+        startForegroundSafe(status.ifEmpty { "알림 받는 중" })
+        wake()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        syncRoleAndVoice()
+        return START_STICKY
+    }
 
     override fun onDestroy() {
         running = false
         wake()
+        if (::voiceOrder.isInitialized) voiceOrder.destroy()
         runCatching { cm.unregisterNetworkCallback(netCallback) }
         main.removeCallbacks(speakWatchdog)
         releasePlayer()
@@ -172,6 +207,18 @@ class AlertService : Service() {
             if (!isTtsReady()) return@post
             speakQueue.addLast(text)
             if (!speaking) drainSpeak()
+        }
+    }
+
+    fun stopSpeaking() {
+        main.post {
+            main.removeCallbacks(speakWatchdog)
+            speakQueue.clear()
+            currentUtteranceId = null
+            speaking = false
+            releasePlayer()
+            runCatching { tts?.stop() }
+            releaseFocus()
         }
     }
 
@@ -464,7 +511,8 @@ class AlertService : Service() {
             if (lastOkAt > 0L && System.currentTimeMillis() - lastOkAt > 90_000L) since = -1L
             prefs.activeBase = base
             backoffMs = 15_000L
-            set(if (viaLte) "주방 알림 받는 중 (LTE)" else "주방 알림 받는 중")
+            val roleLabel = if (prefs.isServerMode) "서빙 알림" else "주방 알림"
+            set(if (viaLte) "$roleLabel 받는 중 (LTE)" else "$roleLabel 받는 중")
             try {
                 val j = get("$base/api/announce?since=$since", 35_000)
                 if (j.has("rate")) {
@@ -482,9 +530,15 @@ class AlertService : Service() {
                         for (i in 0 until items.length()) {
                             val item = items.getJSONObject(i)
                             val target = item.optString("target", "all")
-                            if (target == "mini") continue
-                            if (target == "owner" && !prefs.ownerMode) continue
-                            val txt = item.getString("text")
+                            val shouldPlay = when (prefs.role) {
+                                Prefs.ROLE_SERVER -> target == "server"
+                                Prefs.ROLE_OWNER -> target == "all" || target == "phones" || target == "owner"
+                                else -> target == "all" || target == "phones"
+                            }
+                            if (!shouldPlay) continue
+                            val baseTxt = item.getString("text")
+                            val fullTxt = item.optString("textWithMenu", "").trim()
+                            val txt = if (prefs.announceMenu && fullTxt.isNotEmpty()) fullTxt else baseTxt
                             speak(txt)
                             sendLog("방송 읽음: $txt")
                         }
@@ -591,11 +645,47 @@ class Prefs(ctx: Context) {
             ed.apply()
         }
     }
+    companion object {
+        const val ROLE_STAFF = "staff"
+        const val ROLE_SERVER = "server"
+        const val ROLE_OWNER = "owner"
+    }
     var on: Boolean get() = p.getBoolean("on", true); set(v) = p.edit().putBoolean("on", v).apply()
     var host: String get() = p.getString("host", "") ?: ""; set(v) = p.edit().putString("host", v).apply()
     var extHost: String get() = p.getString("extHost", "taekchonee.iptime.org") ?: "taekchonee.iptime.org"; set(v) = p.edit().putString("extHost", v.trim()).apply()
     var extPort: Int get() = p.getInt("extPort", 3338); set(v) = p.edit().putInt("extPort", v).apply()
-    var ownerMode: Boolean get() = p.getBoolean("ownerMode", false); set(v) = p.edit().putBoolean("ownerMode", v).apply()
+    /** 3단 사용 모드: staff(직원/주방) · server(서버/홀) · owner(사장님) */
+    var role: String
+        get() {
+            val saved = p.getString("role", null)
+            return when (saved) {
+                ROLE_STAFF, ROLE_SERVER, ROLE_OWNER -> saved
+                else -> if (p.getBoolean("ownerMode", false)) ROLE_OWNER else ROLE_STAFF
+            }
+        }
+        set(v) {
+            val normalized = when (v) {
+                ROLE_SERVER, ROLE_OWNER -> v
+                else -> ROLE_STAFF
+            }
+            p.edit()
+                .putString("role", normalized)
+                .putBoolean("ownerMode", normalized == ROLE_OWNER)
+                .apply()
+        }
+    var ownerMode: Boolean
+        get() = role == ROLE_OWNER
+        set(v) {
+            role = if (v) ROLE_OWNER else if (role == ROLE_SERVER) ROLE_SERVER else ROLE_STAFF
+        }
+    val isServerMode: Boolean get() = role == ROLE_SERVER
+    /** 기기별 개인 설정: 신규주문 메뉴 축약 읽기 (다른 기기에 영향 없음) */
+    val hasAnnounceMenuPref: Boolean get() = p.contains("announceMenu")
+    var announceMenu: Boolean get() = p.getBoolean("announceMenu", false); set(v) = p.edit().putBoolean("announceMenu", v).apply()
+    /** 직원/사장 모드에서 TWS 이어폰 음성 명령(조리완료 등) 사용 여부 (태블릿은 기본 OFF) */
+    var voiceCmdEnabled: Boolean get() = p.getBoolean("voiceCmdEnabled", false); set(v) = p.edit().putBoolean("voiceCmdEnabled", v).apply()
+    /** 현재 기기에서 TWS 이어폰 음성 명령(MediaSession)을 켜야 하는지 */
+    val isVoiceCmdActive: Boolean get() = isServerMode || voiceCmdEnabled
     var activeBase: String get() = p.getString("activeBase", "") ?: ""; set(v) = p.edit().putString("activeBase", v).apply()
     var engine: String get() = p.getString("engine", "") ?: ""; set(v) = p.edit().putString("engine", v).apply()
     var voice: String get() = p.getString("voice", "") ?: ""; set(v) = p.edit().putString("voice", v).apply()

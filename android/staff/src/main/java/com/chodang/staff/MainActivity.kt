@@ -318,6 +318,19 @@ class MainActivity : Activity() {
         handleLaunchIntent(intent)
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 202) {
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                AlertService.instance?.syncRoleAndVoice()
+                toast("마이크 권한 허용됨 · 이어폰 다음 곡(더블탭)으로 음성 주문 가능")
+            } else {
+                toast("마이크 권한이 거부되어 음성 주문을 사용할 수 없습니다")
+            }
+        }
+    }
+
     private fun handleLaunchIntent(intent: Intent?) {
         if (intent == null || !prefs.ownerMode) return
         val openTab = intent.getIntExtra(EXTRA_OPEN_TAB, -1)
@@ -495,8 +508,13 @@ class MainActivity : Activity() {
         val base = activeBaseUrl()
         if (on && base.isNotEmpty()) {
             thread {
-                val cur = runCatching { JSONObject(http("GET", "$base/api/announce/menu")).optBoolean("on") }.getOrNull()
-                if (cur != null) handler.post { menuSwitch.isChecked = cur }
+                if (!prefs.hasAnnounceMenuPref) {
+                    val cur = runCatching { JSONObject(http("GET", "$base/api/announce/menu")).optBoolean("on") }.getOrNull()
+                    if (cur != null) {
+                        prefs.announceMenu = cur
+                        handler.post { menuSwitch.isChecked = cur }
+                    }
+                }
                 val srvRate = runCatching { JSONObject(http("GET", "$base/api/tts/rate")).optDouble("rate", -1.0).toFloat() }.getOrNull()
                 if (srvRate != null && srvRate in 0.5f..2.0f) {
                     handler.post {
@@ -634,6 +652,155 @@ class MainActivity : Activity() {
         )
         col.addView(setupCard)
 
+        // ---- 앱 사용 모드 (3단: 직원 · 서버 · 사장님) ----
+        col.addView(sectionLabel("앱 사용 모드"))
+        val roleCard = UiKit.card(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(14)
+            }
+        }
+        fun roleDescription(r: String): String = when (r) {
+            Prefs.ROLE_SERVER -> "KDS에서 조리완료를 누르면 이어폰으로 'N번 테이블 음식 나왔습니다' 서빙 알림만 받습니다."
+            Prefs.ROLE_OWNER -> "주방 알림 + 사장님 호출·작업 보고 알림과 발주 탭이 활성화됩니다."
+            else -> "신규주문·추가주문·밥솥 등 주방 알림을 받습니다. (주방 직원 폰·태블릿용)"
+        }
+        val roleDesc = UiKit.text(this, roleDescription(prefs.role), 12.5f, UiColors.TEXT_SECONDARY).apply {
+            setPadding(0, dp(10), 0, 0)
+            setLineSpacing(0f, 1.3f)
+        }
+        val initRoleIdx = when (prefs.role) {
+            Prefs.ROLE_SERVER -> 1
+            Prefs.ROLE_OWNER -> 2
+            else -> 0
+        }
+        val voicePanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        voicePanel.addView(UiKit.divider(this, marginV = 8))
+
+        val voiceToggleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(48)
+        }
+        val voiceToggleTxt = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        voiceToggleTxt.addView(UiKit.text(this, "이어폰 음성 명령 사용 (TWS)", 14f, UiColors.TEXT_PRIMARY, bold = true))
+        voiceToggleTxt.addView(
+            UiKit.text(this, "주방에서 이어폰을 낀 폰만 켜세요 (주방 태블릿은 OFF 유지)", 11.5f, UiColors.TEXT_SECONDARY).apply {
+                setPadding(0, dp(2), dp(8), 0)
+            }
+        )
+        voiceToggleRow.addView(voiceToggleTxt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val voiceToggleSwitch = UiKit.styledSwitch(this).apply {
+            isChecked = prefs.voiceCmdEnabled
+        }
+        voiceToggleRow.addView(voiceToggleSwitch)
+        voicePanel.addView(voiceToggleRow)
+
+        val voiceDetailWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(4), 0, 0)
+        }
+        val voiceTitle = UiKit.text(this, "", 13.5f, UiColors.TEXT_PRIMARY, bold = true)
+        val voiceHint = UiKit.text(this, "", 12f, UiColors.TEXT_SECONDARY).apply {
+            setPadding(0, dp(4), 0, dp(10))
+            setLineSpacing(0f, 1.3f)
+        }
+        val voiceTestBtn = UiKit.button(this, "음성 명령 시험", UiKit.ButtonStyle.TONAL_PRIMARY, minHeightDp = 48, textSizeSp = 13.5f) {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 202)
+                toast("먼저 마이크 권한을 허용해 주세요")
+                return@button
+            }
+            val svc = AlertService.instance
+            if (svc == null) {
+                toast("먼저 상단 알림을 켜 주세요")
+            } else {
+                svc.syncRoleAndVoice()
+                svc.voiceOrder.onNextAction()
+            }
+        }
+        val serverVoiceBtnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        serverVoiceBtnRow.addView(
+            UiKit.button(this, "마이크 권한", UiKit.ButtonStyle.SECONDARY, minHeightDp = 48, textSizeSp = 13.5f) {
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    AlertService.instance?.syncRoleAndVoice()
+                    toast("마이크 권한이 이미 허용되어 있습니다")
+                } else {
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 202)
+                }
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        serverVoiceBtnRow.addView(
+            voiceTestBtn,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.35f).apply { leftMargin = dp(8) }
+        )
+        voiceDetailWrap.addView(voiceTitle)
+        voiceDetailWrap.addView(voiceHint)
+        voiceDetailWrap.addView(serverVoiceBtnRow)
+        voicePanel.addView(voiceDetailWrap)
+
+        fun renderVoicePanel() {
+            val r = prefs.role
+            val isServer = r == Prefs.ROLE_SERVER
+            voiceToggleRow.visibility = if (isServer) View.GONE else View.VISIBLE
+            voiceDetailWrap.visibility = if (prefs.isVoiceCmdActive) View.VISIBLE else View.GONE
+            if (isServer) {
+                voiceTitle.text = "이어폰 음성 주문 (방식 B · 미디어 버튼)"
+                voiceHint.text = "• 두번 탭(다음 곡): 음성 주문 시작 · 복창 후 확정\n• 세번 탭(이전 곡): 취소\n• 예시: \"3번 초 셋 짬뽕 둘\" · \"5번 테이블에 초당 두개더\" · \"5번 초당하나추가\""
+            } else if (r == Prefs.ROLE_OWNER) {
+                voiceTitle.text = "이어폰 음성 명령 (조리완료 · 주문 자동 판별)"
+                voiceHint.text = "• 두번 탭(다음 곡): 시작·확정  /  세번 탭(이전 곡): 취소\n• 조리완료: \"3번 다 나갔어\" · \"3번 손두부김치만 빼고 다 나갔어\"\n• 주문입력: \"3번 초 셋\" · \"5번 테이블에 초당 두개더\""
+            } else {
+                voiceTitle.text = "주방 이어폰 음성 조리완료 (방식 B · 미디어 버튼)"
+                voiceHint.text = "• 두번 탭(다음 곡): 시작·확정  /  세번 탭(이전 곡): 취소\n• 전체: \"3번 테이블 다 나갔어\"\n• 일부 제외: \"3번 테이블 손두부김치만 빼고 다 나갔어\""
+            }
+        }
+        voiceToggleSwitch.setOnCheckedChangeListener { _, checked ->
+            prefs.voiceCmdEnabled = checked
+            renderVoicePanel()
+            AlertService.instance?.syncRoleAndVoice()
+            if (checked && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 202)
+            }
+            toast(if (checked) "이어폰 음성 명령 켜짐 (다음 곡 더블탭)" else "이어폰 음성 명령 꺼짐")
+        }
+        renderVoicePanel()
+
+        val roleSeg = UiKit.SegmentedControl(
+            ctx = this,
+            labels = listOf("직원 (주방)", "서버 (홀)", "사장님"),
+            initialIndex = initRoleIdx,
+            heightDp = 48
+        ) { idx ->
+            val nextRole = when (idx) {
+                1 -> Prefs.ROLE_SERVER
+                2 -> Prefs.ROLE_OWNER
+                else -> Prefs.ROLE_STAFF
+            }
+            prefs.role = nextRole
+            roleDesc.text = roleDescription(nextRole)
+            renderVoicePanel()
+            syncOwnerFeatures()
+            AlertService.instance?.syncRoleAndVoice()
+            refresh()
+            val label = when (nextRole) {
+                Prefs.ROLE_SERVER -> "서버 모드 (조리완료 알림 · 이어폰 음성 주문)"
+                Prefs.ROLE_OWNER -> "사장님 모드 (발주 탭 · 사장님 알림 활성화)"
+                else -> "직원 모드 (주방 알림 수신)"
+            }
+            toast(label)
+            if (prefs.isVoiceCmdActive && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 202)
+            }
+        }
+        roleCard.addView(roleSeg, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        roleCard.addView(roleDesc)
+        roleCard.addView(voicePanel)
+        col.addView(roleCard)
+
         // ---- 방송 옵션 ----
         col.addView(sectionLabel("방송 옵션"))
         val optCard = UiKit.card(this).apply {
@@ -647,32 +814,17 @@ class MainActivity : Activity() {
             minimumHeight = dp(48)
         }
         val swTextCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        swTextCol.addView(UiKit.text(this, "신규주문 메뉴 축약 읽기", 15.5f, UiColors.TEXT_PRIMARY, bold = true))
-        swTextCol.addView(UiKit.text(this, "긴 메뉴명을 짧은 약어로 빠르게 안내 (예: 초, 초, 한미)", 12.5f, UiColors.TEXT_SECONDARY).apply {
+        swTextCol.addView(UiKit.text(this, "신규주문 메뉴 축약 읽기 (이 기기만)", 15.5f, UiColors.TEXT_PRIMARY, bold = true))
+        swTextCol.addView(UiKit.text(this, "이 기기에서만 긴 메뉴명을 짧은 약어로 읽습니다 (예: 초, 초, 한미 · 개인별 설정)", 12.5f, UiColors.TEXT_SECONDARY).apply {
             setPadding(0, dp(2), dp(8), 0)
         })
         swRow.addView(swTextCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         menuSwitch = UiKit.styledSwitch(this).apply {
+            isChecked = prefs.announceMenu
             setOnClickListener {
                 val on = isChecked
-                val base = activeBaseUrl()
-                if (base.isEmpty()) {
-                    isChecked = !on
-                    return@setOnClickListener toast("포스기와 연결된 뒤에 바꿀 수 있습니다")
-                }
-                thread {
-                    val ok = runCatching {
-                        JSONObject(http("POST", "$base/api/announce/menu?on=${if (on) 1 else 0}")).optBoolean("ok")
-                    }.getOrDefault(false)
-                    handler.post {
-                        if (!ok) {
-                            isChecked = !on
-                            toast("변경 실패")
-                        } else {
-                            toast(if (on) "신규주문 메뉴 읽기 켜짐" else "신규주문 메뉴 읽기 꺼짐")
-                        }
-                    }
-                }
+                prefs.announceMenu = on
+                toast(if (on) "이 기기에서 신규주문 메뉴 축약 읽기 켜짐" else "이 기기에서 신규주문 메뉴 축약 읽기 꺼짐")
             }
         }
         swRow.addView(menuSwitch)
@@ -855,7 +1007,8 @@ class MainActivity : Activity() {
 
             voiceCard.addView(
                 UiKit.button(this, "현재 목소리 · 알림음 미리 듣기", UiKit.ButtonStyle.TONAL_PRIMARY, iconRes = R.drawable.ic_volume, minHeightDp = 48, textSizeSp = 14.5f) {
-                    AlertService.instance?.speak("신규주문, 제육 2개 추가") ?: toast("먼저 알림을 켜 주세요")
+                    val sample = if (prefs.isServerMode) "3번 테이블 음식 나왔습니다." else "신규주문, 제육 2개 추가"
+                    AlertService.instance?.speak(sample) ?: toast("먼저 알림을 켜 주세요")
                 }.apply {
                     layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                         topMargin = dp(12)
@@ -896,37 +1049,10 @@ class MainActivity : Activity() {
         val advanced = UiKit.accordionSection(
             ctx = this,
             title = "고급 · 연결 및 기기 설정",
-            subtitle = "사장님 전용 알림, LTE 외부 접속, 권한, 포스기 재검색, 업데이트",
+            subtitle = "LTE 외부 접속, 권한, 포스기 재검색, 업데이트",
             iconRes = R.drawable.ic_settings,
             initiallyExpanded = false
         ) { body ->
-            val ownerRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = dp(52)
-            }
-            val ownerTxt = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            ownerTxt.addView(UiKit.text(this, "사장님 전용 알림 듣기", 14.5f, UiColors.TEXT_PRIMARY, bold = true))
-            ownerTxt.addView(
-                UiKit.text(this, "켜면 사장님 호출·AI 작업 보고 알림과 발주 탭이 활성화됩니다. 직원 폰은 꺼 두세요.", 12f, UiColors.TEXT_SECONDARY).apply {
-                    setPadding(0, dp(2), dp(8), 0)
-                    setLineSpacing(0f, 1.2f)
-                }
-            )
-            ownerRow.addView(ownerTxt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            ownerRow.addView(
-                UiKit.styledSwitch(this).apply {
-                    isChecked = prefs.ownerMode
-                    setOnCheckedChangeListener { _, checked ->
-                        prefs.ownerMode = checked
-                        syncOwnerFeatures()
-                        refresh()
-                        toast(if (checked) "사장님 전용 모드 켜짐 (발주 탭 활성화)" else "사장님 전용 모드 꺼짐 (발주 탭 숨김)")
-                    }
-                }
-            )
-            body.addView(ownerRow)
-            body.addView(UiKit.divider(this, marginV = 14))
 
             body.addView(UiKit.text(this, "외부(LTE) 접속", 14.5f, UiColors.TEXT_PRIMARY, bold = true))
             body.addView(
@@ -1178,8 +1304,10 @@ class MainActivity : Activity() {
             if (!soupOk) issues += "• 포스기 응답(/api/soup)이 없습니다"
             if (!ttsOk) issues += "• AI 음성 서버(/api/tts)가 응답하지 않습니다"
             if (issues.isEmpty()) {
+                val checkTarget = if (prefs.isServerMode) "server" else "both"
+                val checkMsg = if (prefs.isServerMode) "서빙 알림 연결 확인 완료. 3번 테이블 음식 나왔습니다." else "연결 확인 완료. 알림을 받을 준비가 되었습니다."
                 val ok = runCatching {
-                    http("POST", "$base/api/say?text=" + URLEncoder.encode("연결 확인 완료. 알림을 받을 준비가 되었습니다.", "UTF-8") + "&to=both")
+                    http("POST", "$base/api/say?text=" + URLEncoder.encode(checkMsg, "UTF-8") + "&to=$checkTarget")
                     true
                 }.getOrDefault(false)
                 handler.post {
@@ -1234,12 +1362,36 @@ class MainActivity : Activity() {
         statusPill.setState(connLabel, connDot, connBg, connTxt)
         if (::settingsConnPill.isInitialized) {
             settingsConnPill.setState(connLabel, connDot, connBg, connTxt)
-            settingsModeBadge.text = if (prefs.ownerMode) "사장님 모드" else "직원 모드"
-            settingsModeBadge.setTextColor(if (prefs.ownerMode) UiColors.PRIMARY_PRESSED else UiColors.TEXT_SECONDARY)
+            val badgeLabel: String
+            val badgeTextColor: Int
+            val badgeBg: Int
+            val badgeStroke: Int
+            when (prefs.role) {
+                Prefs.ROLE_OWNER -> {
+                    badgeLabel = "사장님 모드"
+                    badgeTextColor = UiColors.PRIMARY_PRESSED
+                    badgeBg = UiColors.PRIMARY_SOFT_BG
+                    badgeStroke = UiColors.PRIMARY_LIGHT
+                }
+                Prefs.ROLE_SERVER -> {
+                    badgeLabel = "서버 모드"
+                    badgeTextColor = UiColors.LTE_TEXT
+                    badgeBg = UiColors.LTE_SOFT_BG
+                    badgeStroke = UiColors.LTE_DOT
+                }
+                else -> {
+                    badgeLabel = "직원 모드"
+                    badgeTextColor = UiColors.TEXT_SECONDARY
+                    badgeBg = UiColors.BG_SUBTLE
+                    badgeStroke = Color.TRANSPARENT
+                }
+            }
+            settingsModeBadge.text = badgeLabel
+            settingsModeBadge.setTextColor(badgeTextColor)
             settingsModeBadge.background = UiKit.roundedBg(
-                if (prefs.ownerMode) UiColors.PRIMARY_SOFT_BG else UiColors.BG_SUBTLE,
-                if (prefs.ownerMode) UiColors.PRIMARY_LIGHT else Color.TRANSPARENT,
-                if (prefs.ownerMode) dp(1) else 0,
+                badgeBg,
+                badgeStroke,
+                if (badgeStroke != Color.TRANSPARENT) dp(1) else 0,
                 dpF(999f)
             )
             val voiceLabel = if (prefs.ttsMode == "device") "폰 기본 음성" else "AI 음성(${prefs.ttsVoicePreset})"
@@ -1254,7 +1406,7 @@ class MainActivity : Activity() {
         if (canTryRemote(activeBase, force = false) && (usingFallback || loadedBase != activeBase)) {
             loadStaffPage()
         }
-        val sig = "${prefs.ownerMode}|${prefs.on}|${connected()}|$s|$activeBase"
+        val sig = "${prefs.role}|${prefs.on}|${connected()}|$s|$activeBase"
         if (pageReady && sig != lastPushedSig) {
             lastPushedSig = sig
             bridge.pushNativeState()

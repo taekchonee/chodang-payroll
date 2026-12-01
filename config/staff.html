@@ -504,6 +504,7 @@ input[type=range]{
   /* ---------------- 상태 ---------------- */
   const state = {
     tab: 'kitchen',
+    role: 'staff',
     ownerMode: false,
     alertOn: true,
     connected: isHttpOrigin,
@@ -678,7 +679,8 @@ input[type=range]{
     if (!s) return;
     const prevConn = state.connected;
     const prevBase = state.activeBase;
-    state.ownerMode = !!s.ownerMode;
+    state.role = s.role || (s.ownerMode ? 'owner' : 'staff');
+    state.ownerMode = state.role === 'owner' || !!s.ownerMode;
     state.alertOn = s.alertOn !== false;
     state.connected = !!s.connected;
     state.status = s.status || '';
@@ -3144,6 +3146,7 @@ input[type=range]{
   initRecipes();
   if (Bridge) {
     applyNativeState({
+      role: typeof Bridge.getRole === 'function' ? Bridge.getRole() : (Bridge.isOwnerMode() ? 'owner' : 'staff'),
       ownerMode: !!Bridge.isOwnerMode(),
       alertOn: !!Bridge.isAlertOn(),
       connected: !!Bridge.isConnected(),
@@ -3152,7 +3155,7 @@ input[type=range]{
     });
   } else {
     // 브라우저 직접 접속 시
-    applyNativeState({ ownerMode: false, alertOn: true, connected: isHttpOrigin, status: '웹', activeBase: location.origin });
+    applyNativeState({ role: 'staff', ownerMode: false, alertOn: true, connected: isHttpOrigin, status: '웹', activeBase: location.origin });
   }
 
   pollKitchen(true);

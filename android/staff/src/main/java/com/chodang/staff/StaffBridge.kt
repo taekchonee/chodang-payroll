@@ -145,6 +145,7 @@ class StaffBridge(
 
     fun pushNativeState() {
         val obj = JSONObject()
+            .put("role", prefs.role)
             .put("ownerMode", prefs.ownerMode)
             .put("alertOn", prefs.on)
             .put("connected", isConnected())
@@ -168,6 +169,9 @@ class StaffBridge(
     }
 
     // ---------------- 기본 상태 · 제어 ----------------
+
+    @JavascriptInterface
+    fun getRole(): String = prefs.role
 
     @JavascriptInterface
     fun isOwnerMode(): Boolean = prefs.ownerMode
