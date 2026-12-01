@@ -28,19 +28,28 @@ import kotlin.math.PI
 import kotlin.math.sin
 
 /**
- * TWS 이어폰 음성 명령 컨트롤러 (방식 B · MediaSession 다음 곡/이전 곡 가로채기).
- * - 서버(홀) 모드: 자연어 주문 입력 → 축약어 복창 → 확정 시 포스기 유휴 자동입력 (/api/voice_order)
- * - 주방(직원/사장) 모드(이어폰 명령 ON 시): 자연어 조리완료(전체/특정메뉴 제외/특정메뉴만) → 축약어 복창 → 확정 시 KDS 조리완료 & 서버 알림 (/api/cook_voice)
+ * TWS 이어폰 음성 컨트롤러 (1번 클릭 = 주문/조리완료 · 길게 누르기 = 주방↔홀 워키토키).
+ *
+ * Baseus 제스처 권장 설정:
+ * - 클릭(1번 클릭) → 재생/일시정지 : 음성 주문(서버) / 음성 조리완료(주방) → 복창 후 5초 뒤 자동 발송
+ * - 탭하고 길게 누르기 → 다음 곡(또는 이전 곡) : 워키토키 ("주방에 전할 말을 말씀하세요" / "홀에 전할 말을 말씀하세요") → 즉시 전달
+ * - 진행 중(안내·듣는 중·복창·5초 대기) 어떤 버튼이든 1회 다시 누르면 즉시 취소
  */
 class VoiceOrderController(
     private val ctx: Context,
     private val prefs: Prefs,
-    private val speakFn: (String) -> Unit,
+    private val speakFn: (String, (() -> Unit)?) -> Unit,
     private val stopSpeakFn: () -> Unit,
     private val logFn: (String) -> Unit,
+    private val onSelfBroadcastSent: (String) -> Unit = {},
     private val onStateChanged: (StateInfo) -> Unit = {}
 ) {
-    enum class State { IDLE, LISTENING, CONFIRMING, SENDING }
+    companion object {
+        private const val AUTO_SEND_DELAY_MS = 5_000L
+    }
+
+    enum class State { IDLE, PROMPTING, LISTENING, CONFIRMING, SENDING }
+    private enum class ListenMode { ORDER_OR_COOK, WALKIE }
 
     data class StateInfo(
         val state: State,
@@ -60,19 +69,18 @@ class VoiceOrderController(
 
     @Volatile var state: State = State.IDLE
         private set
-    @Volatile var lastInfo: StateInfo = StateInfo(State.IDLE, "대기 중 · 이어폰 두번(다음 곡)으로 음성 명령")
+    @Volatile var lastInfo: StateInfo = StateInfo(State.IDLE, "대기 중 · 1번 클릭: 주문/완료 · 길게 누르기: 워키토키")
         private set
 
+    private var listenMode: ListenMode = ListenMode.ORDER_OR_COOK
     private var pendingAction: PendingAction? = null
+    private var sessionToken = 0
     private var lastKeyAt = 0L
     private var scoActive = false
 
-    private val confirmTimeout = Runnable {
-        if (state == State.CONFIRMING) {
-            pendingAction = null
-            setState(State.IDLE, "시간 초과로 음성 명령을 취소했습니다")
-            speakFn("시간이 지나 취소했습니다.")
-            logFn("음성명령: 확인 시간 초과 취소")
+    private val autoConfirmRunnable = Runnable {
+        if (state == State.CONFIRMING && pendingAction != null) {
+            confirmPending()
         }
     }
 
@@ -80,9 +88,11 @@ class VoiceOrderController(
         if (state == State.LISTENING) {
             cleanupRecognition()
             setState(State.IDLE, "음성 입력 시간이 초과되었습니다")
-            speakFn("음성이 들리지 않아 취소했습니다.")
+            say("음성이 들리지 않아 취소했습니다.")
         }
     }
+
+    private fun say(text: String, onDone: (() -> Unit)? = null) = speakFn(text, onDone)
 
     fun hasMicPermission(): Boolean =
         ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -102,27 +112,32 @@ class VoiceOrderController(
         }
     }
 
-    /** 화면 버튼이나 이어폰 '다음 곡' 탭으로 호출 */
-    fun onNextAction() {
+    /** 1번 클릭(재생/일시정지): 대기→음성 주문/완료 시작 / 진행 중→즉시 취소 */
+    fun onOrderAction() {
         main.post {
             when (state) {
-                State.IDLE -> startListening()
-                State.CONFIRMING -> confirmPending()
-                State.LISTENING -> runCatching { recognizer?.stopListening() }
+                State.IDLE -> startListening(ListenMode.ORDER_OR_COOK)
+                State.PROMPTING, State.LISTENING, State.CONFIRMING -> cancelInternal(silent = false)
                 State.SENDING -> {}
             }
         }
     }
 
-    /** 화면 버튼이나 이어폰 '이전 곡' 탭으로 호출 */
-    fun onPrevAction() {
+    /** 길게 누르기(다음 곡/이전 곡): 대기→워키토키 안내 후 음성 수신 / 진행 중→즉시 취소 */
+    fun onWalkieAction() {
         main.post {
             when (state) {
-                State.LISTENING, State.CONFIRMING -> cancelInternal(silent = false)
-                else -> {}
+                State.IDLE -> startWalkie()
+                State.PROMPTING, State.LISTENING, State.CONFIRMING -> cancelInternal(silent = false)
+                State.SENDING -> {}
             }
         }
     }
+
+    /** 기존 호출부 호환 별칭 */
+    fun onSingleAction() = onOrderAction()
+    fun onNextAction() = onOrderAction()
+    fun onPrevAction() = onWalkieAction()
 
     private fun setState(next: State, text: String, summary: String = "") {
         state = next
@@ -146,6 +161,18 @@ class VoiceOrderController(
                     return handleMediaKey(ke.keyCode)
                 }
 
+                override fun onPlay() {
+                    handleMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+                }
+
+                override fun onPause() {
+                    handleMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+                }
+
+                override fun onStop() {
+                    handleMediaKey(KeyEvent.KEYCODE_MEDIA_STOP)
+                }
+
                 override fun onSkipToNext() {
                     handleMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
                 }
@@ -160,6 +187,7 @@ class VoiceOrderController(
                     PlaybackState.ACTION_PLAY or
                         PlaybackState.ACTION_PAUSE or
                         PlaybackState.ACTION_PLAY_PAUSE or
+                        PlaybackState.ACTION_STOP or
                         PlaybackState.ACTION_SKIP_TO_NEXT or
                         PlaybackState.ACTION_SKIP_TO_PREVIOUS
                 )
@@ -170,8 +198,8 @@ class VoiceOrderController(
         }
         mediaSession = session
         playSilentPulse()
-        logFn("음성명령 MediaSession 활성화 (${prefs.role})")
-        setState(State.IDLE, "대기 중 · 이어폰 두번(다음 곡)으로 음성 명령")
+        logFn("음성명령 MediaSession 활성화 (${prefs.role} · 1클릭=주문 · 길게=워키토키)")
+        setState(State.IDLE, "대기 중 · 1번 클릭: 주문/완료 · 길게 누르기: 워키토키")
     }
 
     private fun deactivateMediaSession() {
@@ -186,68 +214,112 @@ class VoiceOrderController(
 
     private fun handleMediaKey(keyCode: Int): Boolean {
         if (!prefs.isVoiceCmdActive) return false
+        val action = when (keyCode) {
+            KeyEvent.KEYCODE_MEDIA_PLAY,
+            KeyEvent.KEYCODE_MEDIA_PAUSE,
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+            KeyEvent.KEYCODE_MEDIA_STOP,
+            KeyEvent.KEYCODE_HEADSETHOOK -> 1
+            KeyEvent.KEYCODE_MEDIA_NEXT,
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> 2
+            else -> 0
+        }
+        if (action == 0) return false
+
         val now = System.currentTimeMillis()
         if (now - lastKeyAt < 500L) return true
         lastKeyAt = now
-        return when (keyCode) {
-            KeyEvent.KEYCODE_MEDIA_NEXT -> {
-                onNextAction()
-                true
-            }
-            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
-                onPrevAction()
-                true
-            }
-            else -> false
-        }
+        if (action == 1) onOrderAction() else onWalkieAction()
+        return true
     }
 
-    private fun startListening() {
+    private fun checkPrerequisites(): Boolean {
         if (!hasMicPermission()) {
             setState(State.IDLE, "마이크 권한이 필요합니다 (설정에서 허용)")
-            speakFn("마이크 권한이 필요합니다. 앱 설정에서 허용해 주세요.")
-            return
+            say("마이크 권한이 필요합니다. 앱 설정에서 허용해 주세요.")
+            return false
         }
         if (!SpeechRecognizer.isRecognitionAvailable(ctx)) {
             setState(State.IDLE, "이 기기에서 음성 인식을 사용할 수 없습니다")
-            speakFn("이 기기에서 음성 인식을 사용할 수 없습니다.")
-            return
+            say("이 기기에서 음성 인식을 사용할 수 없습니다.")
+            return false
         }
         if (AlertService.baseUrl(prefs).isEmpty()) {
             setState(State.IDLE, "포스기 연결이 끊겨 있습니다")
-            speakFn("포스기 연결을 먼저 확인해 주세요.")
-            return
+            say("포스기 연결을 먼저 확인해 주세요.")
+            return false
         }
+        return true
+    }
 
+    /** 워키토키: 안내 멘트 재생 → 끝나면 즉시 마이크 열어 음성 수신 */
+    private fun startWalkie() {
+        if (!checkPrerequisites()) return
         stopSpeakFn()
-        main.removeCallbacks(confirmTimeout)
+        main.removeCallbacks(autoConfirmRunnable)
         main.removeCallbacks(listenTimeout)
         pendingAction = null
-        setState(State.LISTENING, "이어폰 마이크 연결 중… 말씀해 주세요")
+        listenMode = ListenMode.WALKIE
+        val token = ++sessionToken
+
+        val prompt = when (prefs.role) {
+            Prefs.ROLE_STAFF -> "홀에 전할 말을 말씀하세요."
+            else -> "주방에 전할 말을 말씀하세요."
+        }
+        setState(State.PROMPTING, "워키토키 안내 중… ($prompt)")
+        say(prompt) {
+            main.post {
+                if (state == State.PROMPTING && sessionToken == token) {
+                    startListening(ListenMode.WALKIE, preserveToken = token)
+                }
+            }
+        }
+    }
+
+    private fun startListening(mode: ListenMode, preserveToken: Int? = null) {
+        if (!checkPrerequisites()) return
+        stopSpeakFn()
+        main.removeCallbacks(autoConfirmRunnable)
+        main.removeCallbacks(listenTimeout)
+        pendingAction = null
+        listenMode = mode
+        val token = preserveToken ?: ++sessionToken
+
+        val waitLabel = if (mode == ListenMode.WALKIE) {
+            "워키토키 마이크 연결 중… 말씀해 주세요"
+        } else {
+            "이어폰 마이크 연결 중… 말씀해 주세요"
+        }
+        setState(State.LISTENING, waitLabel)
 
         val btUsed = startBluetoothMic()
         val delayMs = if (btUsed) 480L else 120L
         main.postDelayed({
-            if (state != State.LISTENING) return@postDelayed
+            if (state != State.LISTENING || sessionToken != token) return@postDelayed
             playCueTone(high = true)
             main.postDelayed({
-                if (state != State.LISTENING) return@postDelayed
-                beginSpeechRecognizer()
+                if (state != State.LISTENING || sessionToken != token) return@postDelayed
+                beginSpeechRecognizer(mode, token)
             }, 140L)
         }, delayMs)
-        main.postDelayed(listenTimeout, 12_000L)
+        main.postDelayed(listenTimeout, 14_000L)
     }
 
-    private fun beginSpeechRecognizer() {
+    private fun beginSpeechRecognizer(mode: ListenMode, token: Int) {
         runCatching { recognizer?.destroy() }
         val sr = SpeechRecognizer.createSpeechRecognizer(ctx)
         recognizer = sr
         sr.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
-                val hint = if (prefs.isServerMode) {
-                    "듣는 중… (예: 3번 테이블 짬뽕 하나 초당 둘)"
-                } else {
-                    "듣는 중… (예: 3번 다 나갔어 / 3번 손두부김치만 빼고 다 나갔어)"
+                val hint = when {
+                    mode == ListenMode.WALKIE && prefs.role == Prefs.ROLE_STAFF ->
+                        "워키토키 듣는 중… (홀 서버에게 전달)"
+                    mode == ListenMode.WALKIE ->
+                        "워키토키 듣는 중… (주방에 전달)"
+                    prefs.isServerMode ->
+                        "듣는 중… (예: 3번 초 셋 / 5번 1번세트 하나)"
+                    else ->
+                        "듣는 중… (예: 3번 다 나갔어 / 3번 손두부김치만 빼고 다 나갔어)"
                 }
                 setState(State.LISTENING, hint)
             }
@@ -255,14 +327,14 @@ class VoiceOrderController(
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {
-                setState(State.LISTENING, "음성 해석 중…")
+                setState(State.LISTENING, if (mode == ListenMode.WALKIE) "전달 내용 정리 중…" else "음성 해석 중…")
             }
             override fun onError(error: Int) {
-                if (state != State.LISTENING) return
+                if (state != State.LISTENING || sessionToken != token) return
                 cleanupRecognition()
                 val msg = when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH,
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "음성을 못 들었습니다. 다시 두번 눌러 말씀해 주세요."
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "음성을 못 들었습니다. 다시 눌러 말씀해 주세요."
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "마이크 권한이 필요합니다."
                     SpeechRecognizer.ERROR_NETWORK,
                     SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "음성 인식 네트워크 오류입니다. 다시 시도해 주세요."
@@ -270,17 +342,23 @@ class VoiceOrderController(
                 }
                 logFn("음성인식 오류($error)")
                 setState(State.IDLE, msg)
-                speakFn(msg)
+                say(msg)
             }
             override fun onResults(results: Bundle?) {
-                if (state != State.LISTENING) return
+                if (state != State.LISTENING || sessionToken != token) return
                 cleanupRecognition()
                 val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
                 if (list.isEmpty()) {
                     setState(State.IDLE, "인식된 문장이 없습니다")
-                    speakFn("음성을 못 들었습니다. 다시 시도해 주세요.")
+                    say("음성을 못 들었습니다. 다시 시도해 주세요.")
                     return
                 }
+
+                if (mode == ListenMode.WALKIE) {
+                    handleWalkieResult(list.first().trim())
+                    return
+                }
+
                 logFn("음성인식 후보(${prefs.role}): ${list.take(3).joinToString(" / ")}")
                 var parsedAction: PendingAction? = null
                 var firstErr = "명령을 이해하지 못했습니다."
@@ -301,18 +379,27 @@ class VoiceOrderController(
                 }
                 if (parsedAction == null) {
                     setState(State.IDLE, "인식 실패: ${list.first()}")
-                    speakFn(firstErr)
+                    say(firstErr)
                     return
                 }
+
                 pendingAction = parsedAction
+                val confirmTok = ++sessionToken
                 val (spoken, short) = when (parsedAction) {
                     is PendingAction.Order -> parsedAction.order.spokenSummary() to parsedAction.order.shortSummary()
                     is PendingAction.Cook -> parsedAction.cook.spokenSummary() to parsedAction.cook.shortSummary()
                 }
-                setState(State.CONFIRMING, "확인 대기 · 맞으면 두번(다음 곡), 취소는 세번(이전 곡)", short)
-                main.removeCallbacks(confirmTimeout)
-                main.postDelayed(confirmTimeout, 15_000L)
-                speakFn("$spoken. 맞으면 두번, 취소는 세번을 누르세요.")
+                main.removeCallbacks(autoConfirmRunnable)
+                setState(State.CONFIRMING, "복창 중 · 끝나고 5초 뒤 자동 발송 (취소는 다시 누르기)", short)
+                say("$spoken. 취소하려면 다시 누르세요.") {
+                    main.post {
+                        if (state == State.CONFIRMING && sessionToken == confirmTok && pendingAction != null) {
+                            setState(State.CONFIRMING, "5초 뒤 자동 발송 · 취소하려면 버튼 다시 누르기", short)
+                            main.removeCallbacks(autoConfirmRunnable)
+                            main.postDelayed(autoConfirmRunnable, AUTO_SEND_DELAY_MS)
+                        }
+                    }
+                }
             }
             override fun onPartialResults(partialResults: Bundle?) {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -330,20 +417,81 @@ class VoiceOrderController(
             cleanupRecognition()
             logFn("음성인식 시작 실패: ${e.message}")
             setState(State.IDLE, "음성 인식을 시작하지 못했습니다")
-            speakFn("음성 인식을 시작하지 못했습니다.")
+            say("음성 인식을 시작하지 못했습니다.")
         }
     }
+
+    /** 워키토키 인식 문장을 상대방(주방↔홀)에게 즉시 전송 */
+    private fun handleWalkieResult(rawText: String) {
+        if (rawText.isEmpty()) {
+            setState(State.IDLE, "전달할 내용이 인식되지 않았습니다")
+            say("전달할 말을 못 들었습니다.")
+            return
+        }
+        val base = AlertService.baseUrl(prefs).trimEnd('/')
+        if (base.isEmpty()) {
+            setState(State.IDLE, "포스기 연결 없음")
+            say("포스기 연결이 끊겨 전달하지 못했습니다.")
+            return
+        }
+
+        val (target, spokenMsg, ackMsg, destLabel) = when (prefs.role) {
+            Prefs.ROLE_SERVER -> Quad("phones", "홀에서 전달입니다. $rawText", "주방에 전달했습니다.", "주방")
+            Prefs.ROLE_STAFF -> Quad("server", "주방에서 전달입니다. $rawText", "홀에 전달했습니다.", "홀")
+            else -> {
+                val toHall = rawText.contains("홀에") || rawText.contains("홀한테") ||
+                    rawText.contains("서버에") || rawText.contains("서버한테") || rawText.contains("서빙")
+                if (toHall) Quad("server", "사장님 전달입니다. $rawText", "홀에 전달했습니다.", "홀")
+                else Quad("phones", "사장님 전달입니다. $rawText", "주방에 전달했습니다.", "주방")
+            }
+        }
+
+        setState(State.SENDING, "${destLabel}에 워키토키 전달 중…", rawText)
+        onSelfBroadcastSent(spokenMsg)
+        thread(name = "walkie-send", isDaemon = true) {
+            val ok = postSay(base, spokenMsg, target)
+            main.post {
+                if (ok) {
+                    logFn("워키토키(${prefs.role}→$target): $rawText")
+                    setState(State.IDLE, "${destLabel} 전달 완료: $rawText")
+                    say(ackMsg)
+                } else {
+                    logFn("워키토키 전송 실패(${prefs.role}→$target): $rawText")
+                    setState(State.IDLE, "워키토키 전송 실패")
+                    say("전달에 실패했습니다. 포스기 연결을 확인해 주세요.")
+                }
+            }
+        }
+    }
+
+    private data class Quad(val a: String, val b: String, val c: String, val d: String)
+
+    private fun postSay(base: String, text: String, to: String): Boolean = runCatching {
+        val qText = URLEncoder.encode(text, "UTF-8")
+        val qTo = URLEncoder.encode(to, "UTF-8")
+        val conn = (URL("$base/api/say?text=$qText&to=$qTo").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 4000
+            readTimeout = 5000
+        }
+        try {
+            conn.responseCode in 200..299
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrDefault(false)
 
     private fun confirmPending() {
         val action = pendingAction ?: return
         pendingAction = null
-        main.removeCallbacks(confirmTimeout)
+        sessionToken++
+        main.removeCallbacks(autoConfirmRunnable)
         stopSpeakFn()
 
         val base = AlertService.baseUrl(prefs).trimEnd('/')
         if (base.isEmpty()) {
             setState(State.IDLE, "포스기 연결 없음")
-            speakFn("포스기 연결이 끊겨 전송하지 못했습니다.")
+            say("포스기 연결이 끊겨 전송하지 못했습니다.")
             return
         }
 
@@ -370,17 +518,17 @@ class VoiceOrderController(
                         } else {
                             "${order.shortTable()} 주문 접수. 포스 비면 자동 입력됩니다."
                         }
-                        speakFn(msg)
+                        say(msg)
                     } else {
                         val reason = j?.optString("error", "접수 거부").orEmpty()
                         logFn("음성주문 거부: $reason")
                         setState(State.IDLE, "전송 실패: $reason")
-                        speakFn("주문을 접수하지 못했습니다. $reason")
+                        say("주문을 접수하지 못했습니다. $reason")
                     }
                 } else {
                     logFn("음성주문 전송 실패: ${res?.first ?: "연결오류"}")
                     setState(State.IDLE, "포스기 전송 실패")
-                    speakFn("포스기 전송에 실패했습니다. 연결을 확인해 주세요.")
+                    say("포스기 전송에 실패했습니다. 연결을 확인해 주세요.")
                 }
             }
         }
@@ -404,17 +552,17 @@ class VoiceOrderController(
                         } else {
                             "${cook.shortTable()} 조리완료 처리했습니다."
                         }
-                        speakFn(msg)
+                        say(msg)
                     } else {
                         val reason = j?.optString("error", "처리 실패").orEmpty()
                         logFn("음성 조리완료 실패: $reason")
                         setState(State.IDLE, "완료 실패: $reason")
-                        speakFn("${cook.shortTable()} 처리 실패. $reason")
+                        say("${cook.shortTable()} 처리 실패. $reason")
                     }
                 } else {
                     logFn("음성 조리완료 전송 실패: ${res?.first ?: "연결오류"}")
                     setState(State.IDLE, "포스기 전송 실패")
-                    speakFn("포스기 전송에 실패했습니다. 연결을 확인해 주세요.")
+                    say("포스기 전송에 실패했습니다. 연결을 확인해 주세요.")
                 }
             }
         }
@@ -438,15 +586,16 @@ class VoiceOrderController(
     }.getOrNull()
 
     private fun cancelInternal(silent: Boolean) {
-        main.removeCallbacks(confirmTimeout)
+        main.removeCallbacks(autoConfirmRunnable)
         main.removeCallbacks(listenTimeout)
+        sessionToken++
         pendingAction = null
         cleanupRecognition()
-        setState(State.IDLE, "대기 중 · 이어폰 두번(다음 곡)으로 음성 명령")
+        setState(State.IDLE, "대기 중 · 1번 클릭: 주문/완료 · 길게 누르기: 워키토키")
         if (!silent) {
             stopSpeakFn()
             playCueTone(high = false)
-            speakFn("취소했습니다.")
+            say("취소했습니다.")
         }
     }
 

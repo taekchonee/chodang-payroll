@@ -324,7 +324,7 @@ class MainActivity : Activity() {
             val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
             if (granted) {
                 AlertService.instance?.syncRoleAndVoice()
-                toast("마이크 권한 허용됨 · 이어폰 다음 곡(더블탭)으로 음성 주문 가능")
+                toast("마이크 권한 허용됨 · 이어폰 버튼 1회(클릭/길게 누르기)로 음성 명령 가능")
             } else {
                 toast("마이크 권한이 거부되어 음성 주문을 사용할 수 없습니다")
             }
@@ -707,7 +707,7 @@ class MainActivity : Activity() {
             setPadding(0, dp(4), 0, dp(10))
             setLineSpacing(0f, 1.3f)
         }
-        val voiceTestBtn = UiKit.button(this, "음성 명령 시험", UiKit.ButtonStyle.TONAL_PRIMARY, minHeightDp = 48, textSizeSp = 13.5f) {
+        val voiceTestBtn = UiKit.button(this, "주문·완료 시험", UiKit.ButtonStyle.TONAL_PRIMARY, minHeightDp = 48, textSizeSp = 13f) {
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 202)
                 toast("먼저 마이크 권한을 허용해 주세요")
@@ -718,24 +718,31 @@ class MainActivity : Activity() {
                 toast("먼저 상단 알림을 켜 주세요")
             } else {
                 svc.syncRoleAndVoice()
-                svc.voiceOrder.onNextAction()
+                svc.voiceOrder.onOrderAction()
+            }
+        }
+        val walkieTestBtn = UiKit.button(this, "워키토키 시험", UiKit.ButtonStyle.SECONDARY, minHeightDp = 48, textSizeSp = 13f) {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 202)
+                toast("먼저 마이크 권한을 허용해 주세요")
+                return@button
+            }
+            val svc = AlertService.instance
+            if (svc == null) {
+                toast("먼저 상단 알림을 켜 주세요")
+            } else {
+                svc.syncRoleAndVoice()
+                svc.voiceOrder.onWalkieAction()
             }
         }
         val serverVoiceBtnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         serverVoiceBtnRow.addView(
-            UiKit.button(this, "마이크 권한", UiKit.ButtonStyle.SECONDARY, minHeightDp = 48, textSizeSp = 13.5f) {
-                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                    AlertService.instance?.syncRoleAndVoice()
-                    toast("마이크 권한이 이미 허용되어 있습니다")
-                } else {
-                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 202)
-                }
-            },
+            voiceTestBtn,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
         serverVoiceBtnRow.addView(
-            voiceTestBtn,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.35f).apply { leftMargin = dp(8) }
+            walkieTestBtn,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(8) }
         )
         voiceDetailWrap.addView(voiceTitle)
         voiceDetailWrap.addView(voiceHint)
@@ -748,14 +755,14 @@ class MainActivity : Activity() {
             voiceToggleRow.visibility = if (isServer) View.GONE else View.VISIBLE
             voiceDetailWrap.visibility = if (prefs.isVoiceCmdActive) View.VISIBLE else View.GONE
             if (isServer) {
-                voiceTitle.text = "이어폰 음성 주문 (방식 B · 미디어 버튼)"
-                voiceHint.text = "• 두번 탭(다음 곡): 음성 주문 시작 · 복창 후 확정\n• 세번 탭(이전 곡): 취소\n• 예시: \"3번 초 셋 짬뽕 둘\" · \"5번 테이블에 초당 두개더\" · \"5번 초당하나추가\""
+                voiceTitle.text = "이어폰 음성 주문 · 주방 워키토키"
+                voiceHint.text = "• 1번 클릭(재생/일시정지): 음성 주문 → 복창 후 5초 자동 발송\n• 길게 누르기(다음 곡): 주방 워키토키 (\"주방에 전할 말을 말씀하세요\")\n• 취소: 진행 중 아무 버튼 1회 다시 누르기"
             } else if (r == Prefs.ROLE_OWNER) {
-                voiceTitle.text = "이어폰 음성 명령 (조리완료 · 주문 자동 판별)"
-                voiceHint.text = "• 두번 탭(다음 곡): 시작·확정  /  세번 탭(이전 곡): 취소\n• 조리완료: \"3번 다 나갔어\" · \"3번 손두부김치만 빼고 다 나갔어\"\n• 주문입력: \"3번 초 셋\" · \"5번 테이블에 초당 두개더\""
+                voiceTitle.text = "이어폰 음성 명령 · 워키토키"
+                voiceHint.text = "• 1번 클릭(재생/일시정지): 조리완료·주문 자동 판별 → 복창 후 5초 자동 발송\n• 길게 누르기(다음 곡): 워키토키 (\"주방에 전할 말을 말씀하세요\" · 홀/서버 언급 시 홀 전달)\n• 취소: 진행 중 아무 버튼 1회 다시 누르기"
             } else {
-                voiceTitle.text = "주방 이어폰 음성 조리완료 (방식 B · 미디어 버튼)"
-                voiceHint.text = "• 두번 탭(다음 곡): 시작·확정  /  세번 탭(이전 곡): 취소\n• 전체: \"3번 테이블 다 나갔어\"\n• 일부 제외: \"3번 테이블 손두부김치만 빼고 다 나갔어\""
+                voiceTitle.text = "주방 이어폰 조리완료 · 홀 워키토키"
+                voiceHint.text = "• 1번 클릭(재생/일시정지): 음성 조리완료 → 복창 후 5초 자동 완료\n• 길게 누르기(다음 곡): 홀 워키토키 (\"홀에 전할 말을 말씀하세요\")\n• 취소: 진행 중 아무 버튼 1회 다시 누르기"
             }
         }
         voiceToggleSwitch.setOnCheckedChangeListener { _, checked ->
@@ -765,7 +772,7 @@ class MainActivity : Activity() {
             if (checked && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 202)
             }
-            toast(if (checked) "이어폰 음성 명령 켜짐 (다음 곡 더블탭)" else "이어폰 음성 명령 꺼짐")
+            toast(if (checked) "이어폰 음성 명령·워키토키 켜짐" else "이어폰 음성 명령 꺼짐")
         }
         renderVoicePanel()
 

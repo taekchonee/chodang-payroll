@@ -96,9 +96,10 @@ class AlertService : Service() {
         voiceOrder = VoiceOrderController(
             ctx = this,
             prefs = prefs,
-            speakFn = { msg -> speak(msg) },
+            speakFn = { msg, onDone -> speak(msg, playChime = false, onDone = onDone) },
             stopSpeakFn = { stopSpeaking() },
-            logFn = { msg -> sendLog(msg) }
+            logFn = { msg -> sendLog(msg) },
+            onSelfBroadcastSent = { sentText -> markSelfBroadcast(sentText) }
         )
         voiceOrder.syncActivation()
         running = true
@@ -182,15 +183,27 @@ class AlertService : Service() {
         .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
+    private data class SpeakItem(val text: String, val chime: Boolean = true, val onDone: (() -> Unit)? = null)
     private val main = Handler(Looper.getMainLooper())
-    private val speakQueue = ArrayDeque<String>()
+    private val speakQueue = ArrayDeque<SpeakItem>()
     private var speaking = false
+    private var currentOnDone: (() -> Unit)? = null
     @Volatile private var currentUtteranceId: String? = null
+    @Volatile private var lastSelfBroadcastText: String = ""
+    @Volatile private var lastSelfBroadcastAt: Long = 0L
     private var ttsErrors = 0
+
+    private fun markSelfBroadcast(text: String) {
+        lastSelfBroadcastText = text.trim()
+        lastSelfBroadcastAt = System.currentTimeMillis()
+    }
     private val speakWatchdog = Runnable {
         if (speaking) {
             releasePlayer()
             currentUtteranceId = null
+            val cb = currentOnDone
+            currentOnDone = null
+            cb?.invoke()
             drainSpeak()
         }
     }
@@ -202,10 +215,13 @@ class AlertService : Service() {
      * → Tier 1 고급 AI 여성 음성(캐시/포스기 `/api/tts`) 또는 0ms Tier 2 내장 TTS 읽기
      * → 끝나면 다른 소리 원래대로 복귀. 여러 문장이 와도 하나씩 순서대로 재생.
      */
-    fun speak(text: String) {
+    fun speak(text: String, playChime: Boolean = true, onDone: (() -> Unit)? = null) {
         main.post {
-            if (!isTtsReady()) return@post
-            speakQueue.addLast(text)
+            if (!isTtsReady()) {
+                onDone?.invoke()
+                return@post
+            }
+            speakQueue.addLast(SpeakItem(text, playChime, onDone))
             if (!speaking) drainSpeak()
         }
     }
@@ -214,6 +230,7 @@ class AlertService : Service() {
         main.post {
             main.removeCallbacks(speakWatchdog)
             speakQueue.clear()
+            currentOnDone = null
             currentUtteranceId = null
             speaking = false
             releasePlayer()
@@ -227,12 +244,15 @@ class AlertService : Service() {
         releasePlayer()
         if (!running || speakQueue.isEmpty()) {
             speaking = false
+            currentOnDone = null
             currentUtteranceId = null
             releaseFocus()
             return
         }
         speaking = true
-        val next = speakQueue.removeFirst()
+        val item = speakQueue.removeFirst()
+        val next = item.text
+        currentOnDone = item.onDone
         val am = getSystemService(AudioManager::class.java)
         if (Build.VERSION.SDK_INT >= 26 && focus == null) {
             focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
@@ -240,7 +260,7 @@ class AlertService : Service() {
                 .build()
             am.requestAudioFocus(focus!!)
         }
-        val chimeMs = playChime()
+        val chimeMs = if (item.chime) playChime() else 0L
         val gapMs = if (chimeMs > 0L) chimeMs + 100L else 0L
         val uid = "a" + System.nanoTime()
         currentUtteranceId = uid
@@ -474,6 +494,9 @@ class AlertService : Service() {
             main.removeCallbacks(speakWatchdog)
             releasePlayer()
             currentUtteranceId = null
+            val cb = currentOnDone
+            currentOnDone = null
+            cb?.invoke()
             drainSpeak()
         }
     }
@@ -537,6 +560,11 @@ class AlertService : Service() {
                             }
                             if (!shouldPlay) continue
                             val baseTxt = item.getString("text")
+                            if (baseTxt.trim() == lastSelfBroadcastText &&
+                                System.currentTimeMillis() - lastSelfBroadcastAt < 12_000L
+                            ) {
+                                continue
+                            }
                             val fullTxt = item.optString("textWithMenu", "").trim()
                             val txt = if (prefs.announceMenu && fullTxt.isNotEmpty()) fullTxt else baseTxt
                             speak(txt)
