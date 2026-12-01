@@ -3,8 +3,8 @@ package com.chodang.servemark
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.ServerSocket
 import java.net.Socket
@@ -61,6 +61,8 @@ class KdsServer(
         private const val TTS_CACHE_MAX_ITEMS = 40
         private const val TTS_CACHE_MAX_BYTES = 8 * 1024 * 1024
         private const val TTS_ITEM_MAX_BYTES = 2 * 1024 * 1024
+        private const val WALKIE_MAX_CLIPS = 10
+        private const val WALKIE_MAX_BYTES = 512 * 1024
         private val TTS_UPSTREAMS = listOf("http://127.0.0.1:8880/tts", "http://192.168.0.95:8880/tts")
     }
 
@@ -72,6 +74,7 @@ class KdsServer(
     @Volatile private var httpPool: ThreadPoolExecutor? = null
     private val ttsCache = LinkedHashMap<String, CachedAudio>(TTS_CACHE_MAX_ITEMS, 0.75f, true)
     private var ttsCacheBytes = 0
+    private val walkieClips = LinkedHashMap<String, ByteArray>(12, 0.75f, false)
     private val todos = TodoStore(app)
     private val dashPrefs = app.getSharedPreferences("kds_dash", Context.MODE_PRIVATE)
     @Volatile private var lastCallOwnerAt = 0L
@@ -260,11 +263,17 @@ class KdsServer(
     }
 
     private fun handle(c: Socket) = c.use { sock ->
-        sock.soTimeout = 5000
-        val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
-        val first = reader.readLine() ?: return@use
-        // 헤더는 읽고 버립니다(본문 없음).
-        while (true) { val l = reader.readLine() ?: break; if (l.isEmpty()) break }
+        sock.soTimeout = 10_000
+        val bis = BufferedInputStream(sock.getInputStream())
+        val first = readHttpLine(bis) ?: return@use
+        var contentLength = 0
+        while (true) {
+            val l = readHttpLine(bis) ?: break
+            if (l.isEmpty()) break
+            if (l.startsWith("Content-Length:", ignoreCase = true)) {
+                contentLength = l.substringAfter(':').trim().toIntOrNull()?.coerceAtLeast(0) ?: 0
+            }
+        }
         val parts = first.split(" ")
         val method = parts.getOrNull(0) ?: ""
         val target = parts.getOrNull(1) ?: "/"
@@ -530,6 +539,49 @@ class KdsServer(
                 if (audio != null) send(sock, 200, audio.contentType, audio.bytes)
                 else send(sock, 404, "text/plain", "tts unavailable".toByteArray())
             }
+            method == "POST" && path == "/api/walkie/upload" -> {
+                if (contentLength !in 64..WALKIE_MAX_BYTES) {
+                    send(sock, 400, "application/json", "{\"ok\":false,\"error\":\"invalid size\"}".toByteArray())
+                } else {
+                    val bytes = readExactBytes(bis, contentLength)
+                    if (bytes == null) {
+                        send(sock, 400, "application/json", "{\"ok\":false,\"error\":\"incomplete body\"}".toByteArray())
+                    } else {
+                        val reqId = q("id")?.trim()?.replace(Regex("[^a-zA-Z0-9_-]"), "").orEmpty().take(32)
+                        val clipId = reqId.ifEmpty { "w${System.currentTimeMillis()}" }
+                        val to = when (q("to")?.trim()) {
+                            "server" -> "server"
+                            "owner" -> "owner"
+                            "all" -> "all"
+                            else -> "phones"
+                        }
+                        val from = q("from")?.trim().orEmpty()
+                        val label = when (from) {
+                            "server" -> "홀 워키토키"
+                            "staff" -> "주방 워키토키"
+                            "owner" -> "사장님 워키토키"
+                            else -> "워키토키"
+                        }
+                        synchronized(walkieClips) {
+                            walkieClips.remove(clipId)
+                            walkieClips[clipId] = bytes
+                            while (walkieClips.size > WALKIE_MAX_CLIPS) {
+                                val oldestKey = walkieClips.entries.iterator().next().key
+                                walkieClips.remove(oldestKey)
+                            }
+                        }
+                        Diag.add("워키토키 생음성($label → $to, ${bytes.size / 1024}KB)")
+                        announcer.sayAudio(clipId, label, to)
+                        send(sock, 200, "application/json; charset=utf-8", "{\"ok\":true,\"id\":\"$clipId\",\"size\":${bytes.size}}".toByteArray())
+                    }
+                }
+            }
+            method == "GET" && path == "/api/walkie/clip" -> {
+                val clipId = q("id")?.trim().orEmpty()
+                val bytes = if (clipId.isNotEmpty()) synchronized(walkieClips) { walkieClips[clipId] } else null
+                if (bytes != null) send(sock, 200, "audio/wav", bytes)
+                else send(sock, 404, "text/plain", "clip not found".toByteArray())
+            }
             method == "GET" && path == "/api/todos" ->
                 send(sock, 200, "application/json; charset=utf-8", todos.listJson().toByteArray())
             method == "POST" && path == "/api/todos/add" -> {
@@ -580,8 +632,8 @@ class KdsServer(
             val fetched = runCatching {
                 val conn = (URL("$base?text=$encText&voice=$encVoice").openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
-                    connectTimeout = 800
-                    readTimeout = 2500
+                    connectTimeout = 1200
+                    readTimeout = 8000
                     useCaches = false
                 }
                 try {
@@ -668,9 +720,32 @@ go.onclick=()=>send(t.value);
         }
     }
 
+    private fun readHttpLine(bis: BufferedInputStream): String? {
+        val out = ByteArrayOutputStream(128)
+        while (true) {
+            val b = bis.read()
+            if (b == -1) return if (out.size() == 0) null else out.toString("UTF-8")
+            if (b == '\n'.code) break
+            if (b != '\r'.code && out.size() < 8192) out.write(b)
+        }
+        return out.toString("UTF-8")
+    }
+
+    private fun readExactBytes(bis: BufferedInputStream, length: Int): ByteArray? {
+        val buf = ByteArray(length)
+        var off = 0
+        while (off < length) {
+            val n = bis.read(buf, off, length - off)
+            if (n <= 0) return null
+            off += n
+        }
+        return buf
+    }
+
     private fun send(sock: Socket, code: Int, type: String, body: ByteArray) {
         val reason = when (code) {
             200 -> "OK"
+            400 -> "Bad Request"
             503 -> "Service Unavailable"
             else -> "Not Found"
         }

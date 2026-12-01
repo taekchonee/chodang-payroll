@@ -8,7 +8,9 @@ import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecord
 import android.media.AudioTrack
+import android.media.MediaRecorder
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
@@ -20,12 +22,15 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.view.KeyEvent
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import kotlin.concurrent.thread
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * TWS 이어폰 음성 컨트롤러 (1번 클릭 = 주문/조리완료 · 길게 누르기 = 주방↔홀 워키토키).
@@ -42,10 +47,16 @@ class VoiceOrderController(
     private val stopSpeakFn: () -> Unit,
     private val logFn: (String) -> Unit,
     private val onSelfBroadcastSent: (String) -> Unit = {},
+    private val onSelfAudioIdSent: (String) -> Unit = {},
     private val onStateChanged: (StateInfo) -> Unit = {}
 ) {
     companion object {
         private const val AUTO_SEND_DELAY_MS = 5_000L
+        private const val WALKIE_SAMPLE_RATE = 16_000
+        private const val WALKIE_CHUNK_SAMPLES = 640 // 40ms @ 16kHz
+        private const val WALKIE_MAX_MS = 10_000L
+        private const val WALKIE_NO_SPEECH_TIMEOUT_MS = 5_500L
+        private const val WALKIE_END_SILENCE_MS = 1_200L
     }
 
     enum class State { IDLE, PROMPTING, LISTENING, CONFIRMING, SENDING }
@@ -77,6 +88,8 @@ class VoiceOrderController(
     private var sessionToken = 0
     private var lastKeyAt = 0L
     private var scoActive = false
+    @Volatile private var walkieRecording = false
+    @Volatile private var activeAudioRecord: AudioRecord? = null
 
     private val autoConfirmRunnable = Runnable {
         if (state == State.CONFIRMING && pendingAction != null) {
@@ -233,13 +246,13 @@ class VoiceOrderController(
         return true
     }
 
-    private fun checkPrerequisites(): Boolean {
+    private fun checkPrerequisites(requireSpeechRecognizer: Boolean = true): Boolean {
         if (!hasMicPermission()) {
             setState(State.IDLE, "마이크 권한이 필요합니다 (설정에서 허용)")
             say("마이크 권한이 필요합니다. 앱 설정에서 허용해 주세요.")
             return false
         }
-        if (!SpeechRecognizer.isRecognitionAvailable(ctx)) {
+        if (requireSpeechRecognizer && !SpeechRecognizer.isRecognitionAvailable(ctx)) {
             setState(State.IDLE, "이 기기에서 음성 인식을 사용할 수 없습니다")
             say("이 기기에서 음성 인식을 사용할 수 없습니다.")
             return false
@@ -252,9 +265,9 @@ class VoiceOrderController(
         return true
     }
 
-    /** 워키토키: 안내 멘트 재생 → 끝나면 즉시 마이크 열어 음성 수신 */
+    /** 워키토키: 안내 멘트 재생 → 끝나면 TTS/STT 없이 생음성 WAV 녹음 후 상대방에게 즉시 전달 */
     private fun startWalkie() {
-        if (!checkPrerequisites()) return
+        if (!checkPrerequisites(requireSpeechRecognizer = false)) return
         stopSpeakFn()
         main.removeCallbacks(autoConfirmRunnable)
         main.removeCallbacks(listenTimeout)
@@ -270,14 +283,40 @@ class VoiceOrderController(
         say(prompt) {
             main.post {
                 if (state == State.PROMPTING && sessionToken == token) {
-                    startListening(ListenMode.WALKIE, preserveToken = token)
+                    startWalkieRecording(token)
                 }
             }
         }
     }
 
+    private fun startWalkieRecording(token: Int) {
+        if (!checkPrerequisites(requireSpeechRecognizer = false)) return
+        stopSpeakFn()
+        main.removeCallbacks(autoConfirmRunnable)
+        main.removeCallbacks(listenTimeout)
+        pendingAction = null
+        listenMode = ListenMode.WALKIE
+
+        setState(State.LISTENING, "워키토키 마이크 연결 중… 말씀해 주세요")
+        val btUsed = startBluetoothMic()
+        val delayMs = if (btUsed) 480L else 120L
+        main.postDelayed({
+            if (state != State.LISTENING || sessionToken != token) return@postDelayed
+            playCueTone(high = true)
+            main.postDelayed({
+                if (state != State.LISTENING || sessionToken != token) return@postDelayed
+                val dest = if (prefs.role == Prefs.ROLE_STAFF) "홀" else "주방"
+                setState(State.LISTENING, "워키토키 녹음 중… ($dest 생음성 전달 · 말 끝나면 자동 전송)")
+                walkieRecording = true
+                thread(name = "walkie-rec", isDaemon = true) {
+                    recordWalkieAudio(token)
+                }
+            }, 170L)
+        }, delayMs)
+    }
+
     private fun startListening(mode: ListenMode, preserveToken: Int? = null) {
-        if (!checkPrerequisites()) return
+        if (!checkPrerequisites(requireSpeechRecognizer = true)) return
         stopSpeakFn()
         main.removeCallbacks(autoConfirmRunnable)
         main.removeCallbacks(listenTimeout)
@@ -285,12 +324,7 @@ class VoiceOrderController(
         listenMode = mode
         val token = preserveToken ?: ++sessionToken
 
-        val waitLabel = if (mode == ListenMode.WALKIE) {
-            "워키토키 마이크 연결 중… 말씀해 주세요"
-        } else {
-            "이어폰 마이크 연결 중… 말씀해 주세요"
-        }
-        setState(State.LISTENING, waitLabel)
+        setState(State.LISTENING, "이어폰 마이크 연결 중… 말씀해 주세요")
 
         val btUsed = startBluetoothMic()
         val delayMs = if (btUsed) 480L else 120L
@@ -421,42 +455,228 @@ class VoiceOrderController(
         }
     }
 
-    /** 워키토키 인식 문장을 상대방(주방↔홀)에게 즉시 전송 */
-    private fun handleWalkieResult(rawText: String) {
-        if (rawText.isEmpty()) {
-            setState(State.IDLE, "전달할 내용이 인식되지 않았습니다")
-            say("전달할 말을 못 들었습니다.")
+    /** 생음성 WAV 녹음 (16kHz 16-bit 모노 PCM + 적응형 VAD 자동 종료 + 무음 트림·정규화) */
+    private fun recordWalkieAudio(token: Int) {
+        val minBuf = AudioRecord.getMinBufferSize(
+            WALKIE_SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        if (minBuf <= 0) {
+            main.post {
+                stopBluetoothMic()
+                if (state == State.LISTENING && sessionToken == token) {
+                    setState(State.IDLE, "마이크를 열지 못했습니다")
+                    say("마이크를 열지 못했습니다.")
+                }
+            }
             return
         }
+
+        val bufBytes = maxOf(minBuf * 2, WALKIE_CHUNK_SAMPLES * 4)
+        var rec: AudioRecord? = null
+        for (src in intArrayOf(MediaRecorder.AudioSource.VOICE_COMMUNICATION, MediaRecorder.AudioSource.MIC)) {
+            val candidate = runCatching {
+                @Suppress("MissingPermission")
+                AudioRecord(
+                    src,
+                    WALKIE_SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufBytes
+                )
+            }.getOrNull()
+            if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
+                rec = candidate
+                break
+            } else {
+                runCatching { candidate?.release() }
+            }
+        }
+        if (rec == null) {
+            main.post {
+                stopBluetoothMic()
+                if (state == State.LISTENING && sessionToken == token) {
+                    setState(State.IDLE, "마이크 초기화에 실패했습니다")
+                    say("마이크를 시작하지 못했습니다.")
+                }
+            }
+            return
+        }
+
+        activeAudioRecord = rec
+        val rawSamples = ArrayList<Short>(WALKIE_SAMPLE_RATE * 6)
+        val chunk = ShortArray(WALKIE_CHUNK_SAMPLES)
+        var speechDetected = false
+        var speechChunks = 0
+        var firstSpeechIdx = 0
+        var lastSpeechIdx = 0
+        var noiseSum = 0.0
+        var noiseCount = 0
+        var silenceMs = 0L
+        val startMs = System.currentTimeMillis()
+
+        try {
+            rec.startRecording()
+            while (walkieRecording && sessionToken == token) {
+                val n = rec.read(chunk, 0, chunk.size)
+                if (n <= 0) break
+
+                val baseIdx = rawSamples.size
+                var sumSq = 0.0
+                for (i in 0 until n) {
+                    val s = chunk[i]
+                    rawSamples.add(s)
+                    val d = s.toDouble()
+                    sumSq += d * d
+                }
+                val rms = sqrt(sumSq / n)
+                val chunkMs = (n * 1000L) / WALKIE_SAMPLE_RATE
+                val elapsed = System.currentTimeMillis() - startMs
+
+                if (!speechDetected && noiseCount < 7) {
+                    noiseSum += rms
+                    noiseCount++
+                }
+                val noiseFloor = if (noiseCount > 0) noiseSum / noiseCount else 250.0
+                val threshold = maxOf(noiseFloor * 2.2, 420.0)
+
+                if (rms >= threshold) {
+                    speechChunks++
+                    if (!speechDetected && speechChunks >= 3) {
+                        speechDetected = true
+                        firstSpeechIdx = (baseIdx - WALKIE_CHUNK_SAMPLES * 2).coerceAtLeast(0)
+                    }
+                    lastSpeechIdx = baseIdx + n
+                    silenceMs = 0L
+                } else if (speechDetected) {
+                    silenceMs += chunkMs
+                    if (silenceMs >= WALKIE_END_SILENCE_MS) break
+                } else {
+                    if (elapsed >= WALKIE_NO_SPEECH_TIMEOUT_MS) break
+                }
+
+                if (elapsed >= WALKIE_MAX_MS) break
+            }
+        } catch (e: Exception) {
+            logFn("워키토키 녹음 오류: ${e.message}")
+        } finally {
+            walkieRecording = false
+            activeAudioRecord = null
+            runCatching { rec.stop() }
+            runCatching { rec.release() }
+            main.post { stopBluetoothMic() }
+        }
+
+        if (sessionToken != token) return
+
+        if (!speechDetected || speechChunks < 4 || rawSamples.isEmpty()) {
+            main.post {
+                if (state == State.LISTENING && sessionToken == token) {
+                    setState(State.IDLE, "전달할 음성이 들리지 않았습니다")
+                    say("전달할 말을 못 들었습니다.")
+                }
+            }
+            return
+        }
+
+        val trimStart = (firstSpeechIdx - WALKIE_SAMPLE_RATE / 6).coerceAtLeast(0) // 160ms pre-roll
+        val trimEnd = (lastSpeechIdx + WALKIE_SAMPLE_RATE / 4).coerceAtMost(rawSamples.size) // 250ms post-roll
+        if (trimEnd - trimStart < WALKIE_SAMPLE_RATE / 4) {
+            main.post {
+                if (state == State.LISTENING && sessionToken == token) {
+                    setState(State.IDLE, "녹음이 너무 짧습니다")
+                    say("전달할 말을 못 들었습니다.")
+                }
+            }
+            return
+        }
+
+        val trimmed = ShortArray(trimEnd - trimStart) { rawSamples[trimStart + it] }
+        var peak = 0
+        for (s in trimmed) {
+            val a = abs(s.toInt())
+            if (a > peak) peak = a
+        }
+        if (peak >= 260) {
+            val gain = (24000.0 / peak).coerceIn(1.0, 5.0)
+            if (gain > 1.15) {
+                for (i in trimmed.indices) {
+                    val v = (trimmed[i] * gain).toInt().coerceIn(-32767, 32767)
+                    trimmed[i] = v.toShort()
+                }
+            }
+        }
+
+        val wavBytes = encodeWavPcm16(trimmed, WALKIE_SAMPLE_RATE)
+        val durationSec = trimmed.size.toFloat() / WALKIE_SAMPLE_RATE
+        main.post {
+            if (state == State.LISTENING && sessionToken == token) {
+                uploadWalkieWav(wavBytes, durationSec)
+            }
+        }
+    }
+
+    private fun encodeWavPcm16(samples: ShortArray, sampleRate: Int): ByteArray {
+        val dataBytes = samples.size * 2
+        val totalSize = 44 + dataBytes
+        val out = ByteArrayOutputStream(totalSize)
+        fun writeAscii(s: String) = out.write(s.toByteArray(Charsets.US_ASCII))
+        fun writeIntLE(v: Int) {
+            out.write(v and 0xFF)
+            out.write((v ushr 8) and 0xFF)
+            out.write((v ushr 16) and 0xFF)
+            out.write((v ushr 24) and 0xFF)
+        }
+        fun writeShortLE(v: Int) {
+            out.write(v and 0xFF)
+            out.write((v ushr 8) and 0xFF)
+        }
+        writeAscii("RIFF")
+        writeIntLE(36 + dataBytes)
+        writeAscii("WAVE")
+        writeAscii("fmt ")
+        writeIntLE(16) // PCM chunk size
+        writeShortLE(1) // PCM format
+        writeShortLE(1) // mono
+        writeIntLE(sampleRate)
+        writeIntLE(sampleRate * 2) // byteRate
+        writeShortLE(2) // blockAlign
+        writeShortLE(16) // bitsPerSample
+        writeAscii("data")
+        writeIntLE(dataBytes)
+        for (s in samples) {
+            val v = s.toInt()
+            out.write(v and 0xFF)
+            out.write((v ushr 8) and 0xFF)
+        }
+        return out.toByteArray()
+    }
+
+    private fun uploadWalkieWav(wavBytes: ByteArray, durationSec: Float) {
         val base = AlertService.baseUrl(prefs).trimEnd('/')
         if (base.isEmpty()) {
             setState(State.IDLE, "포스기 연결 없음")
             say("포스기 연결이 끊겨 전달하지 못했습니다.")
             return
         }
-
-        val (target, spokenMsg, ackMsg, destLabel) = when (prefs.role) {
-            Prefs.ROLE_SERVER -> Quad("phones", "홀에서 전달입니다. $rawText", "주방에 전달했습니다.", "주방")
-            Prefs.ROLE_STAFF -> Quad("server", "주방에서 전달입니다. $rawText", "홀에 전달했습니다.", "홀")
-            else -> {
-                val toHall = rawText.contains("홀에") || rawText.contains("홀한테") ||
-                    rawText.contains("서버에") || rawText.contains("서버한테") || rawText.contains("서빙")
-                if (toHall) Quad("server", "사장님 전달입니다. $rawText", "홀에 전달했습니다.", "홀")
-                else Quad("phones", "사장님 전달입니다. $rawText", "주방에 전달했습니다.", "주방")
-            }
+        val (target, ackMsg, destLabel) = when (prefs.role) {
+            Prefs.ROLE_STAFF -> Triple("server", "홀에 전달했습니다.", "홀")
+            else -> Triple("phones", "주방에 전달했습니다.", "주방")
         }
-
-        setState(State.SENDING, "${destLabel}에 워키토키 전달 중…", rawText)
-        onSelfBroadcastSent(spokenMsg)
-        thread(name = "walkie-send", isDaemon = true) {
-            val ok = postSay(base, spokenMsg, target)
+        val clipId = "w${System.currentTimeMillis()}"
+        onSelfAudioIdSent(clipId)
+        val durLabel = "%.1f초".format(java.util.Locale.US, durationSec)
+        setState(State.SENDING, "${destLabel}에 생음성 전달 중… ($durLabel)")
+        thread(name = "walkie-upload", isDaemon = true) {
+            val ok = postWalkieWav(base, clipId, target, prefs.role, wavBytes)
             main.post {
                 if (ok) {
-                    logFn("워키토키(${prefs.role}→$target): $rawText")
-                    setState(State.IDLE, "${destLabel} 전달 완료: $rawText")
+                    logFn("워키토키 생음성(${prefs.role}→$target, $durLabel, ${wavBytes.size / 1024}KB)")
+                    setState(State.IDLE, "${destLabel} 생음성 전달 완료 ($durLabel)")
                     say(ackMsg)
                 } else {
-                    logFn("워키토키 전송 실패(${prefs.role}→$target): $rawText")
+                    logFn("워키토키 생음성 전송 실패(${prefs.role}→$target)")
                     setState(State.IDLE, "워키토키 전송 실패")
                     say("전달에 실패했습니다. 포스기 연결을 확인해 주세요.")
                 }
@@ -464,22 +684,31 @@ class VoiceOrderController(
         }
     }
 
-    private data class Quad(val a: String, val b: String, val c: String, val d: String)
-
-    private fun postSay(base: String, text: String, to: String): Boolean = runCatching {
-        val qText = URLEncoder.encode(text, "UTF-8")
+    private fun postWalkieWav(base: String, clipId: String, to: String, from: String, wavBytes: ByteArray): Boolean = runCatching {
+        val qId = URLEncoder.encode(clipId, "UTF-8")
         val qTo = URLEncoder.encode(to, "UTF-8")
-        val conn = (URL("$base/api/say?text=$qText&to=$qTo").openConnection() as HttpURLConnection).apply {
+        val qFrom = URLEncoder.encode(from, "UTF-8")
+        val conn = (URL("$base/api/walkie/upload?id=$qId&to=$qTo&from=$qFrom").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
+            doOutput = true
+            setFixedLengthStreamingMode(wavBytes.size)
+            setRequestProperty("Content-Type", "audio/wav")
             connectTimeout = 4000
-            readTimeout = 5000
+            readTimeout = 6000
         }
         try {
+            conn.outputStream.use { it.write(wavBytes); it.flush() }
             conn.responseCode in 200..299
         } finally {
             conn.disconnect()
         }
     }.getOrDefault(false)
+
+    /** 기존 텍스트 워키토키 호환 메서드 (미사용) */
+    private fun handleWalkieResult(rawText: String) {
+        if (rawText.isEmpty()) return
+        setState(State.IDLE, "전달 완료")
+    }
 
     private fun confirmPending() {
         val action = pendingAction ?: return
@@ -601,6 +830,10 @@ class VoiceOrderController(
 
     private fun cleanupRecognition() {
         main.removeCallbacks(listenTimeout)
+        walkieRecording = false
+        activeAudioRecord?.let { r ->
+            runCatching { r.stop() }
+        }
         runCatching { recognizer?.cancel() }
         runCatching { recognizer?.destroy() }
         recognizer = null

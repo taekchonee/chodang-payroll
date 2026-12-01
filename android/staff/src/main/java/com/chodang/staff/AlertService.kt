@@ -99,7 +99,8 @@ class AlertService : Service() {
             speakFn = { msg, onDone -> speak(msg, playChime = false, onDone = onDone) },
             stopSpeakFn = { stopSpeaking() },
             logFn = { msg -> sendLog(msg) },
-            onSelfBroadcastSent = { sentText -> markSelfBroadcast(sentText) }
+            onSelfBroadcastSent = { sentText -> markSelfBroadcast(sentText) },
+            onSelfAudioIdSent = { clipId -> markSelfAudioId(clipId) }
         )
         voiceOrder.syncActivation()
         running = true
@@ -183,7 +184,12 @@ class AlertService : Service() {
         .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
-    private data class SpeakItem(val text: String, val chime: Boolean = true, val onDone: (() -> Unit)? = null)
+    private data class SpeakItem(
+        val text: String,
+        val chime: Boolean = true,
+        val onDone: (() -> Unit)? = null,
+        val audioClipId: String? = null
+    )
     private val main = Handler(Looper.getMainLooper())
     private val speakQueue = ArrayDeque<SpeakItem>()
     private var speaking = false
@@ -191,11 +197,18 @@ class AlertService : Service() {
     @Volatile private var currentUtteranceId: String? = null
     @Volatile private var lastSelfBroadcastText: String = ""
     @Volatile private var lastSelfBroadcastAt: Long = 0L
+    @Volatile private var lastSelfAudioId: String = ""
+    @Volatile private var lastSelfAudioAt: Long = 0L
     private var ttsErrors = 0
 
     private fun markSelfBroadcast(text: String) {
         lastSelfBroadcastText = text.trim()
         lastSelfBroadcastAt = System.currentTimeMillis()
+    }
+
+    private fun markSelfAudioId(id: String) {
+        lastSelfAudioId = id.trim()
+        lastSelfAudioAt = System.currentTimeMillis()
     }
     private val speakWatchdog = Runnable {
         if (speaking) {
@@ -222,6 +235,14 @@ class AlertService : Service() {
                 return@post
             }
             speakQueue.addLast(SpeakItem(text, playChime, onDone))
+            if (!speaking) drainSpeak()
+        }
+    }
+
+    /** 워키토키 생음성 WAV 클립 재생 (TTS 거치지 않음, 원음 1.0배속) */
+    fun playWalkieAudio(audioId: String, label: String) {
+        main.post {
+            speakQueue.addLast(SpeakItem(label, chime = true, onDone = null, audioClipId = audioId))
             if (!speaking) drainSpeak()
         }
     }
@@ -253,38 +274,75 @@ class AlertService : Service() {
         val item = speakQueue.removeFirst()
         val next = item.text
         currentOnDone = item.onDone
-        val am = getSystemService(AudioManager::class.java)
-        if (Build.VERSION.SDK_INT >= 26 && focus == null) {
-            focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
-                .setAudioAttributes(navAttrs)
-                .build()
-            am.requestAudioFocus(focus!!)
-        }
-        val chimeMs = if (item.chime) playChime() else 0L
-        val gapMs = if (chimeMs > 0L) chimeMs + 100L else 0L
         val uid = "a" + System.nanoTime()
         currentUtteranceId = uid
-        main.postDelayed(speakWatchdog, gapMs + 16_000L)
+        main.postDelayed(speakWatchdog, 25_000L)
 
         val base = baseUrl(prefs)
+        val clipId = item.audioClipId
+        if (!clipId.isNullOrEmpty() && base.isNotEmpty()) {
+            thread(name = "walkie-fetch", isDaemon = true) {
+                val wavFile = fetchWalkieClip(base, clipId)
+                main.post {
+                    if (!running || currentUtteranceId != uid) return@post
+                    if (wavFile == null) {
+                        sendLog("워키토키 음성 다운로드 실패($clipId)")
+                        afterSpeak()
+                        return@post
+                    }
+                    requestSpeechFocus()
+                    val chimeMs = if (item.chime) playChime() else 0L
+                    val gapMs = if (chimeMs > 0L) chimeMs + 100L else 0L
+                    main.postDelayed({
+                        if (!running || currentUtteranceId != uid) return@postDelayed
+                        if (!playAudioFile(wavFile, uid, fallbackText = "", applySpeed = false)) {
+                            sendLog("워키토키 음성 재생 실패($clipId)")
+                            afterSpeak()
+                        }
+                    }, gapMs)
+                }
+            }
+            return
+        }
+
         val useAi = prefs.ttsMode == "auto" && base.isNotEmpty()
         if (useAi) {
             val preset = prefs.ttsVoicePreset
-            val speakAt = System.currentTimeMillis() + gapMs
-            // 차임이 울리는 동안 백그라운드에서 캐시 조회/다운로드 병렬 진행 → 추가 대기 0ms
-            thread(name = "tts-fetch", isDaemon = true) {
-                val audioFile = fetchOrCacheTts(base, preset, next)
-                val waitMs = (speakAt - System.currentTimeMillis()).coerceAtLeast(0L)
+            val cached = findCachedTts(preset, next)
+            if (cached != null) {
+                // 이미 로컬 캐시에 있으면 즉시 차임 + AI 음성 재생 (대기 0ms)
+                requestSpeechFocus()
+                val chimeMs = if (item.chime) playChime() else 0L
+                val gapMs = if (chimeMs > 0L) chimeMs + 100L else 0L
                 main.postDelayed({
                     if (!running || currentUtteranceId != uid) return@postDelayed
-                    if (audioFile != null && playAudioFile(audioFile, uid, next)) {
-                        return@postDelayed
-                    }
-                    // Tier 2: 0ms 내장 TTS 즉시 폴백
+                    if (playAudioFile(cached, uid, next)) return@postDelayed
                     speakWithDeviceTts(next, uid)
-                }, waitMs)
+                }, gapMs)
+            } else {
+                // 새 문장(워키토키 등)은 AI 음성을 먼저 받아온 뒤 차임 + 음성 재생 (띠링 후 묵음/타임아웃 방지)
+                thread(name = "tts-fetch", isDaemon = true) {
+                    val audioFile = fetchOrCacheTts(base, preset, next)
+                    main.post {
+                        if (!running || currentUtteranceId != uid) return@post
+                        requestSpeechFocus()
+                        val chimeMs = if (item.chime) playChime() else 0L
+                        val gapMs = if (chimeMs > 0L) chimeMs + 100L else 0L
+                        main.postDelayed({
+                            if (!running || currentUtteranceId != uid) return@postDelayed
+                            if (audioFile != null && playAudioFile(audioFile, uid, next)) {
+                                return@postDelayed
+                            }
+                            sendLog("TTS 내장 폴백(${if (audioFile == null) "다운로드실패" else "재생실패"}): ${next.take(24)}")
+                            speakWithDeviceTts(next, uid)
+                        }, gapMs)
+                    }
+                }
             }
         } else {
+            requestSpeechFocus()
+            val chimeMs = if (item.chime) playChime() else 0L
+            val gapMs = if (chimeMs > 0L) chimeMs + 100L else 0L
             main.postDelayed({
                 if (!running || currentUtteranceId != uid) return@postDelayed
                 speakWithDeviceTts(next, uid)
@@ -292,28 +350,47 @@ class AlertService : Service() {
         }
     }
 
-    private fun playAudioFile(file: File, uid: String, fallbackText: String): Boolean {
+    private fun requestSpeechFocus() {
+        val am = getSystemService(AudioManager::class.java)
+        if (Build.VERSION.SDK_INT >= 26 && focus == null) {
+            focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                .setAudioAttributes(navAttrs)
+                .build()
+            am.requestAudioFocus(focus!!)
+        }
+    }
+
+    private fun playAudioFile(file: File, uid: String, fallbackText: String, applySpeed: Boolean = true): Boolean {
         return runCatching {
             releasePlayer()
+            var started = false
             val mp = MediaPlayer().apply {
                 setAudioAttributes(navAttrs)
                 setDataSource(file.absolutePath)
                 setOnCompletionListener {
                     if (currentUtteranceId == uid) afterSpeak()
                 }
-                setOnErrorListener { _, _, _ ->
+                setOnErrorListener { _, what, extra ->
                     releasePlayer()
                     if (currentUtteranceId == uid) {
-                        speakWithDeviceTts(fallbackText, uid)
+                        if (!started && fallbackText.isNotEmpty()) {
+                            sendLog("AI 음성 오류($what/$extra) → 내장 폴백")
+                            speakWithDeviceTts(fallbackText, uid)
+                        } else {
+                            afterSpeak()
+                        }
                     }
                     true
                 }
                 prepare()
-                start()
-                val speed = prefs.rate.coerceIn(0.5f, 2.0f)
-                if (kotlin.math.abs(speed - 1.0f) >= 0.05f) {
-                    runCatching { playbackParams = playbackParams.setSpeed(speed) }
+                if (applySpeed) {
+                    val speed = prefs.rate.coerceIn(0.5f, 2.0f)
+                    if (kotlin.math.abs(speed - 1.0f) >= 0.05f) {
+                        runCatching { playbackParams = playbackParams.setSpeed(speed) }
+                    }
                 }
+                start()
+                started = true
             }
             mediaPlayer = mp
             true
@@ -327,6 +404,7 @@ class AlertService : Service() {
         if (!running || currentUtteranceId != uid) return
         val t = tts
         if (t == null || !ttsReady) {
+            sendLog("내장 TTS 미준비로 건너뜀: ${text.take(24)}")
             afterSpeak()
             return
         }
@@ -344,26 +422,39 @@ class AlertService : Service() {
         }
     }
 
+    private fun findCachedTts(preset: String, text: String): File? {
+        val dir = File(cacheDir, "tts_cache")
+        if (!dir.exists()) return null
+        val key = md5("$preset|$text")
+        for (ext in listOf("mp3", "wav")) {
+            val f = File(dir, "$key.$ext")
+            if (f.exists() && f.length() > 256L) {
+                runCatching { f.setLastModified(System.currentTimeMillis()) }
+                return f
+            }
+        }
+        return null
+    }
+
     private fun fetchOrCacheTts(base: String, preset: String, text: String): File? {
+        findCachedTts(preset, text)?.let { return it }
         val dir = File(cacheDir, "tts_cache").apply { if (!exists()) mkdirs() }
         val key = md5("$preset|$text")
-        val target = File(dir, "$key.wav")
-        if (target.exists() && target.length() > 256L) {
-            runCatching { target.setLastModified(System.currentTimeMillis()) }
-            return target
-        }
         return runCatching {
             val qText = URLEncoder.encode(text, "UTF-8")
             val qVoice = URLEncoder.encode(preset, "UTF-8")
             val conn = (URL("$base/api/tts?text=$qText&voice=$qVoice").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 900
-                readTimeout = 1800
+                connectTimeout = 1500
+                readTimeout = 8500
             }
             try {
                 if (conn.responseCode != 200) return@runCatching null
+                val ct = conn.contentType?.lowercase(Locale.US).orEmpty()
+                val ext = if (ct.contains("mpeg") || ct.contains("mp3")) "mp3" else "wav"
                 val bytes = conn.inputStream.use { it.readBytes() }
                 if (bytes.size <= 256) return@runCatching null
+                val target = File(dir, "$key.$ext")
                 val tmp = File(dir, "$key.tmp")
                 tmp.writeBytes(bytes)
                 if (!tmp.renameTo(target)) {
@@ -379,11 +470,46 @@ class AlertService : Service() {
     }
 
     private fun pruneTtsCache(dir: File) {
-        val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".wav") } ?: return
+        val files = dir.listFiles { f -> f.isFile && (f.name.endsWith(".mp3") || f.name.endsWith(".wav")) } ?: return
         if (files.size <= MAX_TTS_CACHE_FILES) return
         files.sortedBy { it.lastModified() }
             .take(files.size - MAX_TTS_CACHE_FILES)
             .forEach { runCatching { it.delete() } }
+    }
+
+    private fun fetchWalkieClip(base: String, clipId: String): File? {
+        val dir = File(cacheDir, "walkie_cache").apply { if (!exists()) mkdirs() }
+        val safeId = clipId.replace(Regex("[^a-zA-Z0-9_-]"), "").ifEmpty { "clip" }.take(32)
+        val target = File(dir, "walkie_$safeId.wav")
+        if (target.exists() && target.length() > 64L) return target
+        return runCatching {
+            val qId = URLEncoder.encode(clipId, "UTF-8")
+            val conn = (URL("$base/api/walkie/clip?id=$qId").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 1500
+                readTimeout = 4000
+            }
+            try {
+                if (conn.responseCode != 200) return@runCatching null
+                val bytes = conn.inputStream.use { it.readBytes() }
+                if (bytes.size <= 64) return@runCatching null
+                val tmp = File(dir, "walkie_$safeId.tmp")
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(target)) {
+                    target.writeBytes(bytes)
+                    tmp.delete()
+                }
+                val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".wav") }
+                if (files != null && files.size > 10) {
+                    files.sortedBy { it.lastModified() }
+                        .take(files.size - 10)
+                        .forEach { runCatching { it.delete() } }
+                }
+                target
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
     }
 
     private fun md5(input: String): String {
@@ -559,7 +685,18 @@ class AlertService : Service() {
                                 else -> target == "all" || target == "phones"
                             }
                             if (!shouldPlay) continue
-                            val baseTxt = item.getString("text")
+                            val baseTxt = item.optString("text", "")
+                            val audioId = item.optString("audioId", "").trim()
+                            if (audioId.isNotEmpty()) {
+                                if (audioId == lastSelfAudioId &&
+                                    System.currentTimeMillis() - lastSelfAudioAt < 30_000L
+                                ) {
+                                    continue
+                                }
+                                playWalkieAudio(audioId, baseTxt)
+                                sendLog("워키토키 재생: $baseTxt ($audioId)")
+                                continue
+                            }
                             if (baseTxt.trim() == lastSelfBroadcastText &&
                                 System.currentTimeMillis() - lastSelfBroadcastAt < 12_000L
                             ) {

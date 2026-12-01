@@ -51,7 +51,13 @@ class Announcer(context: Context) {
 
     // ---------------- 직원 폰 (매장 와이파이로 문장만 받아 폰 자체 음성으로 읽음) ----------------
 
-    private data class LogEntry(val seq: Long, val text: String, val target: String = "all", val textWithMenu: String = "")
+    private data class LogEntry(
+        val seq: Long,
+        val text: String,
+        val target: String = "all",
+        val textWithMenu: String = "",
+        val audioId: String = ""
+    )
     private val lock = Object()
     private var seq = 0L
     private val log = ArrayDeque<LogEntry>()
@@ -73,6 +79,7 @@ class Announcer(context: Context) {
         log.filter { it.seq > since }.forEach {
             val obj = JSONObject().put("seq", it.seq).put("text", it.text).put("target", it.target)
             if (it.textWithMenu.isNotEmpty()) obj.put("textWithMenu", it.textWithMenu)
+            if (it.audioId.isNotEmpty()) obj.put("audioId", it.audioId)
             items.put(obj)
         }
         JSONObject().put("seq", seq).put("items", items)
@@ -128,5 +135,25 @@ class Announcer(context: Context) {
             }
             Diag.add("주방 방송: \"$text\" ($r)")
         }
+    }
+
+    /** 생음성 워키토키 클립 브로드캐스트 (TTS 생성 없이 WAV 직전송) */
+    fun sayAudio(audioId: String, label: String, target: String) {
+        val effectiveTarget = when (target) {
+            "server", "owner", "phones" -> target
+            else -> "phones"
+        }
+        synchronized(lock) {
+            seq++
+            log.addLast(LogEntry(seq, label, effectiveTarget, "", audioId))
+            while (log.size > 50) log.removeFirst()
+            lock.notifyAll()
+        }
+        val destLabel = when (effectiveTarget) {
+            "server" -> "서버(홀)만"
+            "owner" -> "사장님만"
+            else -> "주방(폰·태블릿)"
+        }
+        Diag.add("워키토키($destLabel): $label [$audioId]")
     }
 }
