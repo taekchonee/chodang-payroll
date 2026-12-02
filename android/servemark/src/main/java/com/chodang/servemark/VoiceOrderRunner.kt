@@ -40,6 +40,15 @@ class VoiceOrderRunner(
             table.all { it.isDigit() } -> "${table}번 테이블"
             else -> table
         }
+
+        fun shortTable(): String = when {
+            table.startsWith("포장") -> {
+                val n = table.removePrefix("포장").trim()
+                if (n.isNotEmpty()) "포장 ${n}번" else "포장"
+            }
+            table.all { it.isDigit() } -> "${table}번"
+            else -> table
+        }
     }
 
     private enum class Step { IDLE, OPENING_TABLE, TAPPING_ITEMS, SUBMITTING, WAITING_CLOSE }
@@ -304,7 +313,7 @@ class VoiceOrderRunner(
     private fun completeOrder(order: Order) {
         lastResultText = "성공: ${order.spokenTable()}"
         Diag.add("음성주문 자동 입력 성공: ${order.spokenTable()} (" + order.items.joinToString(", ") { "${it.name} ${it.qty}" } + ")")
-        announcer.say("${order.spokenTable()} 포스기 주문 입력 완료했습니다.", mini = false, phones = true, target = "server")
+        announcer.say("${order.shortTable()} 주문 완료.", mini = false, phones = true, target = "server")
         active = null
         step = Step.IDLE
         pendingTaps.clear()

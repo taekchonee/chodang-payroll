@@ -425,7 +425,7 @@ class VoiceOrderController(
                 }
                 main.removeCallbacks(autoConfirmRunnable)
                 setState(State.CONFIRMING, "복창 중 · 끝나고 5초 뒤 자동 발송 (취소는 다시 누르기)", short)
-                say("$spoken. 취소하려면 다시 누르세요.") {
+                say(spoken) {
                     main.post {
                         if (state == State.CONFIRMING && sessionToken == confirmTok && pendingAction != null) {
                             setState(State.CONFIRMING, "5초 뒤 자동 발송 · 취소하려면 버튼 다시 누르기", short)
@@ -742,12 +742,10 @@ class VoiceOrderController(
                     if (ok) {
                         logFn("음성주문 전송 성공: ${order.shortSummary()} (idle=$idle)")
                         setState(State.IDLE, "전송 완료: ${order.shortSummary()}")
-                        val msg = if (idle) {
-                            "${order.shortTable()} 주문 입력합니다."
-                        } else {
-                            "${order.shortTable()} 주문 접수. 포스 비면 자동 입력됩니다."
+                        // 포스 즉시 실행이면 중간 멘트 생략 (포스 입력 완료 시 "N번 주문 완료" 1회만 안내)
+                        if (!idle) {
+                            say("포스 대기 중.")
                         }
-                        say(msg)
                     } else {
                         val reason = j?.optString("error", "접수 거부").orEmpty()
                         logFn("음성주문 거부: $reason")
@@ -777,9 +775,9 @@ class VoiceOrderController(
                         logFn("음성 조리완료 성공: ${cook.shortSummary()} (남음=$rem)")
                         setState(State.IDLE, "완료 처리됨: ${cook.shortSummary()}")
                         val msg = if (partial && rem.isNotEmpty()) {
-                            "${cook.shortTable()} 부분 완료. $rem 남았습니다."
+                            "$rem 남음."
                         } else {
-                            "${cook.shortTable()} 조리완료 처리했습니다."
+                            "완료."
                         }
                         say(msg)
                     } else {
@@ -824,7 +822,7 @@ class VoiceOrderController(
         if (!silent) {
             stopSpeakFn()
             playCueTone(high = false)
-            say("취소했습니다.")
+            say("취소.")
         }
     }
 
