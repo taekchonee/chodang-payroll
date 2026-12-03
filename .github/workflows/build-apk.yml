@@ -42,6 +42,8 @@ jobs:
           cat version.json
           cp config/settings.json settings.json
           cp config/kds.html kds.html
+          cp config/staff.html staff.html
+          cp config/recipes.json recipes.json
 
       - uses: actions/upload-artifact@v4
         with:
@@ -62,4 +64,4 @@ jobs:
               --title "LED 간판 앱 (최신)" \
               --notes "포스기에서 led-sign.apk 를 내려받아 설치하세요."
           fi
-          gh release upload "$TAG" led-sign.apk serve-mark.apk kitchen.apk staff-alert.apk version.json settings.json kds.html --clobber
+          gh release upload "$TAG" led-sign.apk serve-mark.apk kitchen.apk staff-alert.apk version.json settings.json kds.html staff.html recipes.json --clobber

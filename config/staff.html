@@ -280,6 +280,25 @@ textarea.field{resize:vertical;min-height:96px;line-height:1.5}
 .balju-info{flex:1;min-width:0}
 .balju-line{font-size:15px;font-weight:700;color:var(--text);word-break:break-word}
 .balju-sub{font-size:12px;color:var(--text-2);margin-top:2px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.balju-qty-btn{
+  flex-shrink:0;min-height:34px;padding:0 11px;border-radius:10px;
+  background:var(--primary-tint);border:1px solid var(--primary-border);
+  color:var(--primary-dark);font-size:12.5px;font-weight:800;
+  display:inline-flex;align-items:center;justify-content:center;
+}
+.balju-qty-btn:active{background:var(--primary-soft)}
+.hero-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.hist-card{
+  padding:12px 14px;border-radius:14px;background:var(--input);
+  border:1px solid var(--border);margin-bottom:10px;
+}
+.hist-date{font-size:12.5px;font-weight:800;color:var(--primary-dark);margin-bottom:8px}
+.hist-items{display:flex;flex-wrap:wrap;gap:6px}
+.hist-chip{
+  padding:6px 11px;border-radius:999px;font-size:13px;font-weight:600;
+  background:var(--surface);border:1px solid var(--border-strong);color:var(--text);
+}
+.hist-chip:active{background:var(--primary-tint);border-color:var(--primary-border)}
 .ai-list-scroll{
   margin-top:6px;max-height:46vh;overflow-y:auto;-webkit-overflow-scrolling:touch;
   padding-right:2px;
@@ -529,6 +548,7 @@ input[type=range]{
       queue: [],
       rows: [],
       catalog: [],
+      historyRows: [],
       catalogDate: '',
       cfg: null,
       selectedSupplier: 0,
@@ -2255,11 +2275,21 @@ input[type=range]{
     if (!state.balju.cfg || !state.balju.cfg.hasConfig) return;
     try {
       const r = await baljuApi('history');
-      const parsed = parseHistoryValues(r.values);
+      const values = Array.isArray(r.values) ? r.values : [];
+      const parsed = parseHistoryValues(values);
       if (parsed.length) {
         state.balju.catalog = parsed;
         state.balju.catalogDate = todayIso();
       }
+      const recent = [];
+      for (let i = values.length - 1; i >= 1 && recent.length < 15; i--) {
+        const row = values[i];
+        if (!Array.isArray(row) || row.length < 2) continue;
+        const dateStr = String(row[0] || '').trim();
+        const items = splitItems(row[1]).map((s) => s.replace(/\((조건부|대체[^)]*|없으면[^)]*)\)/g, '').replace(/\s{2,}/g, ' ').trim()).filter(Boolean);
+        if (dateStr && items.length) recent.push({ date: dateStr, items });
+      }
+      state.balju.historyRows = recent;
     } catch {}
   }
 
@@ -2272,6 +2302,9 @@ input[type=range]{
   $('baljuCfgBtn').onclick = () => openBaljuSettingsSheet(false);
 
   function renderBalju() {
+    const prevSub = state.balju._lastSub;
+    const keepY = prevSub === state.balju.sub ? window.scrollY : 0;
+    state.balju._lastSub = state.balju.sub;
     refreshBaljuConfig();
     const sub = state.balju.sub;
     document.querySelectorAll('#baljuSubTabs .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.sub === sub));
@@ -2285,6 +2318,7 @@ input[type=range]{
     if (sub === 'today') renderBaljuToday(body);
     else if (sub === 'compose') renderBaljuCompose(body);
     else renderBaljuSuppliers(body);
+    if (keepY > 0) requestAnimationFrame(() => window.scrollTo(0, keepY));
   }
 
   function renderSchedCard(container) {
@@ -2343,25 +2377,45 @@ input[type=range]{
     // 히어로 카드
     const hero = document.createElement('div');
     hero.className = 'card';
-    const recCnt = b.rows.filter((r) => r.group === 0).length;
-    const upCnt = b.rows.filter((r) => r.group === 1).length;
+    const recRows = b.rows.filter((r) => r.group === 0);
+    const upRows = b.rows.filter((r) => r.group === 1);
+    const dueCnt = recRows.filter((r) => String(r.status || '').includes('지남')).length;
+    const todayCnt = recRows.filter((r) => String(r.status || '').includes('오늘')).length;
+    const lookNote = b.rec && b.rec.lookahead > 0 ? ' · 내일 쉬는 날이라 하루 앞당김' : '';
+    const lastMeta = b.rec && b.rec.lastOrder ? `마지막 발주 ${b.rec.lastOrder}${lookNote}` : todayKorean();
     const heroStatus = !b.cfg.hasConfig ? '구글시트 웹앱을 연결해 주세요'
       : b.loading ? '오늘 발주 추천을 불러오는 중…'
       : b.error ? b.error
-      : b.rec ? `추천 ${recCnt}개 · 곧 필요 ${upCnt}개`
+      : b.rec ? (recRows.length === 0 ? `추천 없음 · 곧 필요 ${upRows.length}개` : `추천 ${recRows.length}개 · 곧 필요 ${upRows.length}개`)
       : '새로고침을 눌러 주세요';
+
+    const chips = [];
+    if (b.cfg.hasConfig && !b.loading && !b.error && b.rec) {
+      if (dueCnt > 0) chips.push(`<span class="badge badge-danger">주기 지남 ${dueCnt}</span>`);
+      if (todayCnt > 0) chips.push(`<span class="badge badge-warn-soft">오늘쯤 ${todayCnt}</span>`);
+      if (upRows.length > 0) chips.push(`<span class="badge badge-info">곧 필요 ${upRows.length}</span>`);
+      if (Array.isArray(b.queue) && b.queue.length > 0) chips.push(`<span class="badge badge-warn">Claude 대기 ${b.queue.length}</span>`);
+    }
+
     hero.innerHTML = `
       <div class="card-head">
-        <div>
+        <div style="flex:1;min-width:0">
           <div style="font-size:12.5px;font-weight:700;color:var(--primary-dark)">${esc(todayKorean())}</div>
           <h2 class="card-title" style="margin-top:2px">오늘 발주 추천</h2>
           <div class="card-sub" style="margin-top:4px;color:${b.error ? 'var(--danger-text)' : 'var(--text-2)'}">${esc(heroStatus)}</div>
+          ${b.rec && b.rec.lastOrder ? `<div style="font-size:12px;color:var(--text-3);margin-top:2px">${esc(lastMeta)}</div>` : ''}
         </div>
-        <button class="icon-btn" id="bjRefresh" aria-label="새로고침">
-          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-        </button>
-      </div>`;
+        <div style="display:flex;gap:6px;flex-shrink:0">
+          ${b.cfg.hasConfig ? '<button class="btn btn-outline btn-sm" id="bjHistory" style="min-height:48px;padding:0 12px;font-size:13px">최근 이력</button>' : ''}
+          <button class="icon-btn" id="bjRefresh" aria-label="새로고침">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+        </div>
+      </div>
+      ${chips.length ? `<div class="hero-chips">${chips.join('')}</div>` : ''}`;
     hero.querySelector('#bjRefresh').onclick = () => loadBaljuToday();
+    const histBtn = hero.querySelector('#bjHistory');
+    if (histBtn) histBtn.onclick = () => openBaljuHistorySheet();
     body.appendChild(hero);
 
     renderSchedCard(body);
@@ -2446,15 +2500,17 @@ input[type=range]{
 
         const row = document.createElement('div');
         row.className = 'balju-row' + (r.checked ? ' checked' : '');
-        const stBadge = r.status === '지남' ? '<span class="badge badge-danger" style="padding:2px 7px;font-size:11px">지남</span>'
-          : r.status === '오늘' ? '<span class="badge badge-primary" style="padding:2px 7px;font-size:11px">오늘</span>'
-          : r.status ? `<span class="badge badge-subtle" style="padding:2px 7px;font-size:11px">${esc(r.status)}</span>` : '';
+        const st = String(r.status || '');
+        const stBadge = st.includes('지남') ? `<span class="badge badge-danger" style="padding:2px 7px;font-size:11px">${esc(st)}</span>`
+          : st.includes('오늘') ? `<span class="badge badge-warn-soft" style="padding:2px 7px;font-size:11px">${esc(st)}</span>`
+          : st ? `<span class="badge badge-info" style="padding:2px 7px;font-size:11px">${esc(st)}</span>` : '';
         row.innerHTML = `
           <div class="chk">${r.checked ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' : ''}</div>
           <div class="balju-info">
             <div class="balju-line">${esc(r.line)}</div>
             ${(stBadge || r.sub) ? `<div class="balju-sub">${stBadge}<span>${esc(r.sub || '')}</span></div>` : ''}
-          </div>`;
+          </div>
+          <button type="button" class="balju-qty-btn">수량</button>`;
         wrap.appendChild(row);
 
         let isOpen = false;
@@ -2497,7 +2553,17 @@ input[type=range]{
           });
         };
 
+        const qtyBtn = row.querySelector('.balju-qty-btn');
+        if (qtyBtn) {
+          qtyBtn.onclick = (e) => {
+            e.stopPropagation();
+            closeOpenSwipe();
+            openEditModal();
+          };
+        }
+
         row.addEventListener('pointerdown', (e) => {
+          if (e.target && e.target.closest('.balju-qty-btn')) return;
           if (e.button && e.button !== 0) return;
           startX = e.clientX;
           startY = e.clientY;
@@ -2545,7 +2611,8 @@ input[type=range]{
         row.addEventListener('pointerup', finishDrag);
         row.addEventListener('pointercancel', finishDrag);
 
-        row.onclick = () => {
+        row.onclick = (e) => {
+          if (e.target && e.target.closest('.balju-qty-btn')) return;
           if (Date.now() < suppressUntil) return;
           if (isOpen) { setOpen(false); return; }
           if (openSwipeClose) { closeOpenSwipe(); return; }
@@ -2670,6 +2737,44 @@ input[type=range]{
       fl.appendChild(ch);
     });
     body.appendChild(fl);
+  }
+
+  function openBaljuHistorySheet() {
+    openSheet('최근 발주 이력', '품목을 누르면 오늘 발주 목록에 바로 담깁니다', (box, close) => {
+      box.innerHTML = `
+        <div id="bhList" style="max-height:56vh;overflow-y:auto"></div>
+        <button class="btn btn-secondary btn-full" id="bhClose" style="margin-top:12px">닫기</button>`;
+      const listEl = box.querySelector('#bhList');
+      box.querySelector('#bhClose').onclick = close;
+      const paint = () => {
+        const rows = state.balju.historyRows || [];
+        if (!rows.length) {
+          listEl.innerHTML = '<div style="text-align:center;color:var(--text-3);padding:24px 8px;font-size:13.5px">최근 발주 이력을 불러오는 중이거나 기록이 없습니다.</div>';
+          return;
+        }
+        listEl.innerHTML = '';
+        rows.forEach((h) => {
+          const card = document.createElement('div');
+          card.className = 'hist-card';
+          card.innerHTML = `<div class="hist-date">${esc(h.date)} (${h.items.length}개)</div><div class="hist-items"></div>`;
+          const wrap = card.querySelector('.hist-items');
+          h.items.forEach((line) => {
+            const ch = document.createElement('button');
+            ch.type = 'button';
+            ch.className = 'hist-chip';
+            ch.textContent = line;
+            ch.onclick = () => {
+              const hit = state.balju.rows.find((r) => line.includes(r.name));
+              addBaljuCustom(line, line, (hit && hit.category) || guessCategory(line));
+            };
+            wrap.appendChild(ch);
+          });
+          listEl.appendChild(card);
+        });
+      };
+      paint();
+      loadBaljuCatalog().then(() => { if (document.body.contains(listEl)) paint(); });
+    });
   }
 
   function addBaljuCustom(name, line, category) {
@@ -3021,12 +3126,24 @@ input[type=range]{
               ${i === mainIdx ? '<span class="badge badge-primary" style="padding:2px 7px;font-size:11px">★ 대표</span>' : ''}
             </div>
             <div style="font-size:13px;color:var(--text-2);margin-top:2px">${esc(s.phone)}</div>
-          </div>`;
+          </div>
+          <button type="button" class="btn btn-tonal btn-sm" style="flex-shrink:0;min-height:38px;padding:0 13px;font-size:13px">문자</button>`;
+        row.querySelector('button').onclick = (e) => {
+          e.stopPropagation();
+          state.balju.selectedSupplier = i;
+          state.balju.sub = 'compose';
+          renderBalju();
+        };
         row.onclick = () => openSupplierSheet(i, () => renderBalju());
         card.appendChild(row);
       });
       body.appendChild(card);
     }
+
+    const hint = document.createElement('div');
+    hint.style.cssText = 'font-size:12px;color:var(--text-3);padding:4px 4px 12px';
+    hint.textContent = "눌러서 수정·삭제 · 구글시트 '발주처' 탭과 자동으로 맞춰져요";
+    body.appendChild(hint);
 
     const addBtn = document.createElement('button');
     addBtn.className = 'btn btn-primary btn-full';
@@ -3038,6 +3155,7 @@ input[type=range]{
   function openSupplierSheet(idx, onDone) {
     const sups = [...((state.balju.cfg && state.balju.cfg.suppliers) || [])];
     const cur = idx >= 0 ? sups[idx] : { name: '', phone: '' };
+    const isCurMain = idx >= 0 && idx === mainSupplierIndex();
     openSheet(idx >= 0 ? '발주처 수정' : '발주처 추가', '발주 문자를 보낼 거래처 이름과 번호를 입력하세요', (box, close) => {
       box.innerHTML = `
         <button class="btn btn-tonal btn-full btn-sm" id="spContact" style="margin-bottom:10px">연락처에서 가져오기</button>
@@ -3045,12 +3163,17 @@ input[type=range]{
         <input class="field" id="spName" placeholder="예: 드림푸드" value="${esc(cur.name)}">
         <label class="field-label">휴대폰 번호</label>
         <input class="field" id="spPhone" type="tel" placeholder="예: 010-1234-5678" value="${esc(cur.phone)}">
+        <label class="nt-opt-row" style="margin-top:14px">
+          <span>★ 대표 발주처로 지정 (오늘 발주 기본 수신처)</span>
+          <input type="checkbox" id="spMain" ${isCurMain ? 'checked' : ''}>
+        </label>
         <div class="btn-row" style="margin-top:16px">
           ${idx >= 0 ? '<button class="btn btn-danger-soft" id="spDel">삭제</button>' : '<button class="btn btn-outline" id="spNo">취소</button>'}
           <button class="btn btn-primary grow-15" id="spSave">저장하기</button>
         </div>`;
       const nmEl = box.querySelector('#spName');
       const phEl = box.querySelector('#spPhone');
+      const mainEl = box.querySelector('#spMain');
       box.querySelector('#spContact').onclick = async () => {
         try {
           const r = JSON.parse(await bridgeAsync('baljuPickContact'));
@@ -3064,6 +3187,7 @@ input[type=range]{
       if (delBtn) {
         delBtn.onclick = () => {
           sups.splice(idx, 1);
+          if (isCurMain && Bridge && Bridge.baljuSetDefaultRecipient) Bridge.baljuSetDefaultRecipient('');
           if (Bridge && Bridge.baljuSaveSuppliers) Bridge.baljuSaveSuppliers(JSON.stringify(sups), true);
           refreshBaljuConfig();
           close();
@@ -3075,6 +3199,11 @@ input[type=range]{
         const phone = phEl.value.trim();
         if (!name || !digits(phone)) return toast('이름과 번호를 모두 입력해 주세요.');
         if (idx >= 0) sups[idx] = { name, phone }; else sups.push({ name, phone });
+        if (mainEl.checked && Bridge && Bridge.baljuSetDefaultRecipient) {
+          Bridge.baljuSetDefaultRecipient(phone);
+        } else if (!mainEl.checked && isCurMain && Bridge && Bridge.baljuSetDefaultRecipient) {
+          Bridge.baljuSetDefaultRecipient('');
+        }
         if (Bridge && Bridge.baljuSaveSuppliers) Bridge.baljuSaveSuppliers(JSON.stringify(sups), true);
         refreshBaljuConfig();
         close();
@@ -3106,6 +3235,8 @@ input[type=range]{
           <input class="field" id="bsToken" type="password" placeholder="접속 토큰" value="${esc(cfg.token || '')}">
           <label class="field-label">매장명</label>
           <input class="field" id="bsStore" placeholder="예: 초당예반" value="${esc(cfg.storeName || '초당예반')}">
+          <button class="btn btn-tonal btn-full btn-sm" id="bsTest" style="margin-top:10px">웹앱 연결 시험</button>
+          <div id="bsTestRes" style="font-size:12.5px;margin-top:6px;color:var(--text-2)"></div>
         </div>
         <div class="btn-row" style="margin-top:16px">
           <button class="btn btn-outline" id="bsNo">취소</button>
@@ -3113,21 +3244,48 @@ input[type=range]{
         </div>`;
       const advBtn = box.querySelector('#bsAdvToggle');
       const advBox = box.querySelector('#bsAdvBox');
+      const testBtn = box.querySelector('#bsTest');
+      const testRes = box.querySelector('#bsTestRes');
       advBtn.onclick = () => {
         const open = advBox.classList.toggle('hidden');
         advBtn.textContent = open ? '구글시트 웹앱 연결 보기 ▾' : '구글시트 웹앱 연결 접기 ▴';
       };
-      box.querySelector('#bsNo').onclick = close;
-      box.querySelector('#bsSave').onclick = () => {
+      const readForm = () => {
         const tp = (box.querySelector('#bsTime').value || '18:15').split(':');
-        const next = {
+        const hNum = Number.parseInt(tp[0], 10);
+        const mNum = Number.parseInt(tp[1], 10);
+        return {
           notifyOn: box.querySelector('#bsNotif').checked,
-          notifyH: Number(tp[0]) || 18,
-          notifyM: Number(tp[1]) || 15,
+          notifyH: Number.isFinite(hNum) ? hNum : 18,
+          notifyM: Number.isFinite(mNum) ? mNum : 15,
           url: box.querySelector('#bsUrl').value.trim(),
           token: box.querySelector('#bsToken').value.trim(),
           storeName: box.querySelector('#bsStore').value.trim() || '초당예반'
         };
+      };
+      testBtn.onclick = async () => {
+        const next = readForm();
+        if (!next.url) { testRes.style.color = 'var(--danger-text)'; testRes.textContent = '웹앱 주소를 먼저 입력해 주세요.'; return; }
+        if (Bridge && Bridge.baljuSaveConfig) Bridge.baljuSaveConfig(JSON.stringify(next));
+        refreshBaljuConfig();
+        testBtn.disabled = true;
+        testRes.style.color = 'var(--text-2)';
+        testRes.textContent = '구글시트 웹앱에 연결 확인 중…';
+        try {
+          const r = await baljuApi('suppliers');
+          const cnt = Array.isArray(r.suppliers) ? r.suppliers.length : 0;
+          testRes.style.color = 'var(--primary-dark)';
+          testRes.textContent = `연결 성공 · 발주처 ${cnt}곳 확인됨`;
+        } catch (e) {
+          testRes.style.color = 'var(--danger-text)';
+          testRes.textContent = '연결 실패: ' + (e.message || '오류');
+        } finally {
+          testBtn.disabled = false;
+        }
+      };
+      box.querySelector('#bsNo').onclick = close;
+      box.querySelector('#bsSave').onclick = () => {
+        const next = readForm();
         if (Bridge && Bridge.baljuSaveConfig) Bridge.baljuSaveConfig(JSON.stringify(next));
         refreshBaljuConfig();
         close();

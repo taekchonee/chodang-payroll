@@ -262,12 +262,21 @@ class StaffBridge(
             .putString("token", o.optString("token", "").trim())
             .putString("storeName", o.optString("storeName", "초당예반").trim().ifEmpty { "초당예반" })
             .apply()
+        if (o.has("defaultRecipient")) {
+            baljuPrefs.edit().putString("defaultRecipient", o.optString("defaultRecipient", "").trim()).apply()
+        }
         BaljuDailyAlarm.set(
             act,
             o.optBoolean("notifyOn", false),
             o.optInt("notifyH", 18).coerceIn(0, 23),
             o.optInt("notifyM", 15).coerceIn(0, 59)
         )
+    }
+
+    @JavascriptInterface
+    fun baljuSetDefaultRecipient(phone: String) {
+        if (!prefs.ownerMode) return
+        baljuPrefs.edit().putString("defaultRecipient", phone.trim()).apply()
     }
 
     @JavascriptInterface
